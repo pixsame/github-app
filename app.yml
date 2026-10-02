@@ -1,6 +1,5 @@
-# GitHub App manifest used by Probot's one-click registration flow:
-# start the app without APP_ID and open http://localhost:3100/probot
-# https://probot.github.io/docs/development/#manually-configuring-a-github-app
+# GitHub App manifest: the permissions and events to enter when registering the
+# app by hand (see "Register the app" in the README).
 name: pixsame
 description: 'Pixsame for GitHub: reports visual regression results from CI artifacts on the pull request and lets reviewers approve baselines with a click or a comment.'
 url: https://pixsame.com
