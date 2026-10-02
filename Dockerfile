@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 #   docker compose -f docker-compose.yml build
 FROM node:24-alpine AS base
-RUN npm install -g pnpm@12.5.1
+# pnpm is resolved from "packageManager" in package.json
+RUN corepack enable
 WORKDIR /repo
 
 FROM base AS build

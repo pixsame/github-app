@@ -9,9 +9,7 @@ export default defineConfig({
     exclude: [...configDefaults.exclude, 'dist'],
     coverage: {
       provider: 'v8',
-      reporter: isCI
-        ? ['text', ['lcovonly', { projectRoot: '../..' }]]
-        : ['text', 'lcov'],
+      reporter: isCI ? ['text', 'lcovonly'] : ['text', 'lcov'],
       include: ['src/**/*.ts'],
       exclude: ['src/**/*.test.ts', 'src/test-utils.ts', 'src/server.ts'],
       thresholds: {

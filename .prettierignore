@@ -1,4 +1,5 @@
-node_modules
-dist
+**/dist
 coverage
 pnpm-lock.yaml
+CHANGELOG.md
+vendor

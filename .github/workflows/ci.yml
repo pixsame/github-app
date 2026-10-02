@@ -1,23 +1,42 @@
 name: CI
-
 on:
-  push:
-    branches: [main]
   pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
 
 jobs:
-  test:
+  ci:
+    name: lint, test, build and release
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write # push release commit/tag, create GitHub release
+      issues: write # comment on released issues
+      pull-requests: write # comment on released PRs
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v6
         with:
-          node-version-file: .nvmrc
-          cache: pnpm
+          # pulls all commits (needed for semantic release to correctly version)
+          fetch-depth: '0'
+      - name: Setup git user
+        run: |
+          git config --global user.name "$(git --no-pager log --format=format:'%an' -n 1)"
+          git config --global user.email "$(git --no-pager log --format=format:'%ae' -n 1)"
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
-      - run: pnpm format:ci
-      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test:ci
       - run: pnpm build
-      - run: pnpm test:integration:ci
+      - name: release package
+        if: ${{ success() && github.actor != 'dependabot[bot]' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: pnpm release:ci
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

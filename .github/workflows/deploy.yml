@@ -1,6 +1,6 @@
 name: Deploy GitHub App
 
-# Manual only. Builds packages/github-app on the runner, pushes the image to
+# Manual only. Builds the image on the runner, pushes the image to
 # GHCR, then runs docker compose on the VPS over an SSH docker context.
 on:
   workflow_dispatch:
