@@ -1,0 +1,10 @@
+.git
+.github
+node_modules
+dist
+coverage
+*.md
+!README.md
+src/**/*.test.ts
+src/__fixtures__
+.env*

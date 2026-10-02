@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+#   docker compose -f docker-compose.yml build
+FROM node:24-alpine AS base
+RUN npm install -g pnpm@12.5.1
+WORKDIR /repo
+
+FROM base AS build
+# @pixsame/manifest is vendored as a tarball until the beta is on npm
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY vendor ./vendor
+RUN pnpm install --frozen-lockfile
+COPY tsconfig.json tsconfig.build.json ./
+COPY src ./src
+RUN pnpm build
+
+# production dependencies only, installed from the same lockfile
+FROM base AS deps
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY vendor ./vendor
+RUN pnpm install --frozen-lockfile --prod
+
+FROM node:24-alpine AS runtime
+# the commit this image was built from; printed by /healthz and in report footers
+ARG GIT_SHA=
+ENV NODE_ENV=production \
+    PORT=3100 \
+    HOST=0.0.0.0 \
+    CACHE_DIR=/data/cache \
+    LOG_FORMAT=json \
+    DEPLOYED_COMMIT=${GIT_SHA}
+WORKDIR /app
+COPY package.json ./
+COPY --from=deps /repo/node_modules ./node_modules
+COPY --from=build /repo/dist ./dist
+RUN mkdir -p /data/cache && chown -R node:node /data
+USER node
+VOLUME /data
+EXPOSE 3100
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT}/healthz" || exit 1
+CMD ["node", "dist/server.js"]
