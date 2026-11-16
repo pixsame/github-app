@@ -48,7 +48,7 @@
     "@frsource/eslint-config": "1.85.14",
     "@frsource/prettier-config": "1.47.13",
     "@frsource/semantic-release-config": "1.116.23",
-    "@types/node": "24.19.2",
+    "@types/node": "26.6.6",
     "@types/picomatch": "4.0.3",
     "@types/yauzl": "3.4.0",
     "@vitest/coverage-v8": "4.1.12",
