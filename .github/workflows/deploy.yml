@@ -31,7 +31,7 @@ jobs:
         working-directory: .
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -58,7 +58,7 @@ jobs:
       - uses: FRSOURCE/nginx-proxy/.github/actions/setup-ssh-docker-context@main
         with:
           HOST: ${{ secrets.FRSCHOOL_SSH_HOST }}
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
