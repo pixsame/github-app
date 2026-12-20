@@ -1,0 +1,161 @@
+{
+  "reportFormat": "visual-regression-manifest",
+  "specVersion": "1.0.0-beta.3",
+  "createdAt": "2026-09-25T10:00:00.000Z",
+  "updatedAt": "2026-09-25T10:00:12.000Z",
+  "projectDir": "test-results",
+  "host": {
+    "os": {
+      "name": "linux",
+      "release": "6.8.0-1021-azure"
+    },
+    "arch": "x64"
+  },
+  "ci": {
+    "provider": "github",
+    "repositoryName": "o/r",
+    "repositoryUrl": "https://github.com/o/r",
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "ref": "refs/pull/7/merge",
+    "branchName": "feat/x",
+    "pullRequest": {
+      "number": 7,
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "headRef": "feat/x",
+      "baseRef": "main"
+    },
+    "event": "pull_request",
+    "buildId": "555",
+    "buildName": "CI",
+    "buildNumber": "1234",
+    "buildUrl": "https://github.com/o/r/actions/runs/555/attempts/1",
+    "runAttempt": "1",
+    "job": "test",
+    "serverUrl": "https://github.com"
+  },
+  "tool": {
+    "name": "@pixsame/playwright-visual-regression-diff",
+    "version": "1.0.0",
+    "config": {
+      "maxDiffRatio": 0.01
+    }
+  },
+  "runner": {
+    "name": "playwright",
+    "version": "1.63.0",
+    "baseUrl": "http://localhost:3000",
+    "configFile": "../playwright.config.ts",
+    "extra": {
+      "playwright": {
+        "mode": "run",
+        "retries": 0,
+        "project": "chromium",
+        "testDir": "../tests",
+        "outputDir": ".",
+        "workers": 2,
+        "parallelIndex": 0,
+        "workerIndex": 0
+      }
+    }
+  },
+  "target": {
+    "kind": "browser",
+    "os": {
+      "name": "linux"
+    },
+    "arch": "x64",
+    "browser": {
+      "name": "chromium",
+      "version": "140.0",
+      "family": "chromium",
+      "headless": true
+    },
+    "viewport": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  "summary": {
+    "entries": 2,
+    "passed": 1,
+    "failed": 1,
+    "missingBaseline": 0,
+    "created": 0,
+    "updated": 0,
+    "approved": 0,
+    "needsHuman": 1
+  },
+  "entries": [
+    {
+      "name": "footer",
+      "test": {
+        "filePath": "../tests/home.spec.ts",
+        "titlePath": ["home.spec.ts", "footer", "renders"],
+        "retry": 0
+      },
+      "status": "passed",
+      "comparison": {
+        "diffRatio": 0,
+        "maxDiffRatio": 0.01
+      },
+      "images": {
+        "baseline": {
+          "path": "../tests/home.spec.ts-snapshots/footer-chromium-linux.png"
+        },
+        "actual": {
+          "path": null
+        },
+        "diff": {
+          "path": null
+        }
+      },
+      "baselineWritten": false,
+      "recordedAt": "2026-09-25T10:00:10.000Z",
+      "renderer": {
+        "backend": "native",
+        "browser": "chromium",
+        "browserVersion": "140.0"
+      },
+      "hashes": {
+        "baseline": "f4634b215430dae2f1926807999bf73da78b439b7481fb2456cccad74087cd0d"
+      }
+    },
+    {
+      "name": "header",
+      "test": {
+        "filePath": "../tests/home.spec.ts",
+        "titlePath": ["home.spec.ts", "header", "renders"],
+        "retry": 0
+      },
+      "status": "failed",
+      "comparison": {
+        "diffRatio": 0.02,
+        "maxDiffRatio": 0.01
+      },
+      "images": {
+        "baseline": {
+          "path": "../tests/home.spec.ts-snapshots/header-chromium-linux.png"
+        },
+        "actual": {
+          "path": "home-header-renders-chromium/header-chromium-linux-actual.png"
+        },
+        "diff": {
+          "path": "home-header-renders-chromium/header-chromium-linux-diff.png"
+        }
+      },
+      "baselineWritten": false,
+      "recordedAt": "2026-09-25T10:00:10.000Z",
+      "renderer": {
+        "backend": "native",
+        "browser": "chromium",
+        "browserVersion": "140.0"
+      },
+      "hashes": {
+        "baseline": "f4634b215430dae2f1926807999bf73da78b439b7481fb2456cccad74087cd0d",
+        "actual": "5d7b2c798fcba97a4dd5e1b4cb7f49fcc5f4cdf9907061becc979ee248b8c63e",
+        "diff": "9b54994ab4f4320b0bbce9180b7f2ba820d83b5072fcb309aa626f387e38e3a4"
+      },
+      "message": "8 pixels (ratio 0.02 of all image pixels) are different."
+    }
+  ]
+}

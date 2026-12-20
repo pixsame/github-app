@@ -7,6 +7,7 @@ import {
   API,
   createTestProbot,
   entry,
+  manifest,
   failingArtifactZip,
   fetchZip,
   HEAD_SHA,
@@ -23,7 +24,7 @@ import { parseCommand, tokenize } from './issue-comment.js';
 beforeAll(() => nock.disableNetConnect());
 afterEach(() => nock.cleanAll());
 
-const HASH = keyHash(entryKey(entry()));
+const HASH = keyHash(entryKey(entry(), manifest()));
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
 const marker = renderMarker({ runId: 555, attempt: 1, sha: HEAD_SHA });
 

@@ -38,7 +38,7 @@
     "clean": "pnpm rimraf dist"
   },
   "dependencies": {
-    "@pixsame/manifest": "file:./vendor/pixsame-manifest-0.0.0.tgz",
+    "visual-regression-manifest": "1.0.0-beta.5",
     "picomatch": "4.0.7",
     "probot": "14.3.2",
     "yauzl": "3.4.0",

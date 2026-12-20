@@ -1,8 +1,9 @@
-import type { ManifestStatus } from '@pixsame/manifest';
+import type { ManifestStatus } from 'visual-regression-manifest';
 import { DEFAULT_CONFIG, type Config } from './config.js';
 import {
   needsHuman,
-  platformLabel,
+  entryTargetLabel,
+  entryTestFile,
   type MergedEntry,
   type MergedRun,
 } from './manifest.js';
@@ -84,11 +85,12 @@ const code = (value: string) => `\`${value.replace(/`/g, '')}\``;
 
 const escapeCell = (value: string) => value.replace(/\|/g, '\\|');
 
-/** Screenshot name, with the platform appended when several platforms share it. */
+/** Screenshot name, with the target appended when several targets share it. */
 export const displayName = (entry: MergedEntry, run: MergedRun) => {
   const same = run.entries.filter((e) => e.entry.name === entry.entry.name);
-  return same.length > 1 && platformLabel(entry.entry)
-    ? `${entry.entry.name} (${platformLabel(entry.entry)})`
+  const label = entryTargetLabel(entry);
+  return same.length > 1 && label
+    ? `${entry.entry.name} (${label})`
     : entry.entry.name;
 };
 
@@ -100,8 +102,20 @@ const statusCell = (entry: MergedEntry, ctx: ReportContext) => {
   return `${STATUS_ICON[entry.entry.status]} ${STATUS_LABEL[entry.entry.status]}`;
 };
 
-const testCell = (entry: MergedEntry) =>
-  `${code(entry.entry.test.file)}<br>${escapeCell(entry.entry.test.titlePath.join(' › '))}`;
+/** The test file and title of an entry; `–` when the producer did not record a test. */
+const testCell = (entry: MergedEntry) => {
+  const { test } = entry.entry;
+  const file = entryTestFile(entry);
+  return test && file
+    ? `${code(file)}<br>${escapeCell(test.titlePath.join(' › '))}`
+    : '–';
+};
+
+/** The largest diff ratio the entry may have; `–` when the producer did not record one. */
+const maxRatio = (entry: MergedEntry) => {
+  const { maxDiffRatio } = entry.entry.comparison;
+  return maxDiffRatio === undefined ? '–' : percent(maxDiffRatio);
+};
 
 export const headline = (ctx: ReportContext) => {
   const { counts } = ctx.run;
@@ -145,7 +159,7 @@ const notes = (ctx: ReportContext) => {
       );
     } else if (entry.collidesWith.length > 0) {
       lines.push(
-        `${code(displayName(entry, ctx.run))} shares its baseline file with another platform; approve it on its own, not with "Approve all".`,
+        `${code(displayName(entry, ctx.run))} shares its baseline file with another target; approve it on its own, not with "Approve all".`,
       );
     }
   }
@@ -160,13 +174,15 @@ const notes = (ctx: ReportContext) => {
 };
 
 const runner = (ctx: ReportContext) => {
-  const r = ctx.run.sources[0]?.manifest.runner;
+  const first = ctx.run.sources[0]?.manifest;
+  const r = first?.runner;
   if (!r) return '';
+  const browser = first?.target?.browser;
   const bits = [
     r.name,
     r.version,
-    r.browser?.name,
-    r.browser?.version && `v${r.browser.version}`,
+    browser?.name,
+    browser?.version && `v${browser.version}`,
   ]
     .filter(Boolean)
     .join(' ');
@@ -182,10 +198,10 @@ export const renderCheckSummary = (
     .filter((e) => e.entry.status !== 'passed')
     .map(
       (e) =>
-        `| ${code(displayName(e, ctx.run))} | ${testCell(e)} | ${statusCell(e, ctx)} | ${percent(e.entry.comparison.diffRatio)} / ${percent(e.entry.comparison.threshold)} | ${escapeCell(platformLabel(e.entry) || '–')} |`,
+        `| ${code(displayName(e, ctx.run))} | ${testCell(e)} | ${statusCell(e, ctx)} | ${percent(e.entry.comparison.diffRatio)} / ${maxRatio(e)} | ${escapeCell(entryTargetLabel(e) || '–')} |`,
     );
   const table = rows.length
-    ? `| screenshot | test | status | diff / threshold | platform |\n| --- | --- | --- | --- | --- |\n${rows.join('\n')}`
+    ? `| screenshot | test | status | diff / threshold | target |\n| --- | --- | --- | --- | --- |\n${rows.join('\n')}`
     : 'Every comparison passed.';
   const summary = `[Run](${ctx.runUrl})${runner(ctx)} · commit ${ctx.headSha.slice(0, 7)}\n\n${table}\n${notes(ctx)}${footer(ctx)}`;
   const text = ctx.run.needsHuman.length
@@ -202,7 +218,7 @@ export const renderPerImageCheck = (
   const approval = ctx.approved?.[entry.keyHash];
   const title = approval
     ? `Approved by @${approval.by} in ${approval.sha.slice(0, 7)}`
-    : `${STATUS_LABEL[entry.entry.status]} · diff ${percent(entry.entry.comparison.diffRatio)} (threshold ${percent(entry.entry.comparison.threshold)})`;
+    : `${STATUS_LABEL[entry.entry.status]} · diff ${percent(entry.entry.comparison.diffRatio)} (threshold ${maxRatio(entry)})`;
   const urls = ctx.images(entry);
   const images = urls
     ? ['baseline', 'diff', 'actual']
@@ -246,7 +262,7 @@ export const renderComment = (ctx: ReportContext): string => {
     lines.push(
       `#### ${code(displayName(entry, ctx.run))} · ${statusCell(entry, ctx)}`,
       '',
-      `${testCell(entry).replace('<br>', ' › ')} · diff ${percent(entry.entry.comparison.diffRatio)}, threshold ${percent(entry.entry.comparison.threshold)}${platformLabel(entry.entry) ? ` · ${platformLabel(entry.entry)}` : ''}`,
+      `${testCell(entry).replace('<br>', ' › ')} · diff ${percent(entry.entry.comparison.diffRatio)}, threshold ${maxRatio(entry)}${entryTargetLabel(entry) ? ` · ${entryTargetLabel(entry)}` : ''}`,
       '',
       thumbnails(entry, ctx.images(entry)),
       '',

@@ -232,7 +232,7 @@ describe('approve', () => {
     expect(moved).toMatchObject({ commitSha: null, staleHead: OTHER_SHA });
   });
 
-  it('refuses approve-all for colliding platforms and reports unknown names', async () => {
+  it('refuses approve-all for colliding targets and reports unknown names', async () => {
     const collide = mergeManifests([
       {
         artifactId: 9,
@@ -241,8 +241,8 @@ describe('approve', () => {
         manifest: manifest([
           entry(),
           entry({
-            platform: {
-              os: 'darwin',
+            target: {
+              os: { name: 'darwin' },
               browser: { name: 'chrome', version: '1' },
             },
           }),

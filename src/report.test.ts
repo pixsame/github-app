@@ -123,15 +123,18 @@ describe('renderComment', () => {
   it('explains unapprovable and colliding entries', () => {
     const linux = entry();
     const mac = entry({
-      platform: { os: 'darwin', browser: { name: 'chrome', version: '1' } },
+      target: {
+        os: { name: 'darwin' },
+        browser: { name: 'chrome', version: '1' },
+      },
     });
     const outside = entry({
       name: 'outside_#0',
-      images: { ...entry().images, baseline: { path: '../../out.png' } },
+      images: { ...entry().images, baseline: { path: '../../../out.png' } },
     });
     const body = renderComment(ctxFor([linux, mac, outside]));
     expect(body).toContain('`home_#0 (linux / electron)`');
-    expect(body).toContain('shares its baseline file with another platform');
+    expect(body).toContain('shares its baseline file with another target');
     expect(body).toContain('cannot be approved from here');
   });
 });

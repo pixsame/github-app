@@ -210,8 +210,8 @@ export const loadRun = async (
 
   const run = mergeManifests(sources, {
     headSha: loc.headSha,
-    runId: loc.runId,
-    repository: `${loc.owner}/${loc.repo}`,
+    buildId: loc.runId,
+    repositoryName: `${loc.owner}/${loc.repo}`,
     projectRootHint: config.projectRoot,
   });
   run.warnings.unshift(...warnings);
@@ -220,14 +220,34 @@ export const loadRun = async (
 
 type ImageKind = 'baseline' | 'actual' | 'diff';
 
-/** Locates one of an entry's images inside the run's artifacts; the manifest's own artifact is searched first. */
+/**
+ * The zip path an image of a manifest has when it sits in the manifest's own
+ * artifact: image paths are relative to the manifest file, and
+ * `actions/upload-artifact` keeps the layout below the common ancestor of what
+ * it uploads. `null` when the path climbs out of the zip.
+ */
+const siblingZipPath = (manifestZipPath: string, imagePath: string) => {
+  const joined = path.posix.normalize(
+    path.posix.join(path.posix.dirname(manifestZipPath), imagePath),
+  );
+  return joined.startsWith('../') || path.posix.isAbsolute(joined)
+    ? null
+    : joined;
+};
+
+/**
+ * Locates one of an entry's images inside the run's artifacts. The manifest's
+ * own artifact is searched first, at the path relative to the manifest; when
+ * the images were uploaded apart from the manifest (another artifact, another
+ * upload root) the repository path is matched against the zip paths instead.
+ */
 export const locateImage = (
   loaded: LoadedRun,
   entry: MergedEntry,
   kind: ImageKind,
 ): { artifactId: number; zipPath: string; file: string } | null => {
-  const projectPath = entry.entry.images[kind].path;
-  if (!projectPath) return null;
+  const imagePath = entry.entry.images[kind].path;
+  if (!imagePath) return null;
   const ordered = [
     ...loaded.artifacts.filter(
       (a) => a.artifact.id === entry.source.artifactId,
@@ -236,8 +256,17 @@ export const locateImage = (
       (a) => a.artifact.id !== entry.source.artifactId,
     ),
   ];
+  const sibling = siblingZipPath(entry.source.zipPath, imagePath);
+  const repoPath = entry.repoPaths[kind];
   for (const cached of ordered) {
-    const zipPath = findEntryFile(cached.files.keys(), projectPath);
+    const zipPath =
+      sibling &&
+      cached.artifact.id === entry.source.artifactId &&
+      cached.files.has(sibling)
+        ? sibling
+        : repoPath
+          ? findEntryFile(cached.files.keys(), repoPath)
+          : null;
     const file = zipPath ? cached.files.get(zipPath) : undefined;
     if (zipPath && file) {
       return { artifactId: cached.artifact.id, zipPath, file: file.path };

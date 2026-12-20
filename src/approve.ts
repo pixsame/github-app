@@ -159,7 +159,7 @@ export const approve = async (
         skipped.push({
           entry: merged,
           reason:
-            'several platforms write this baseline; approve them one by one',
+            'several targets write this baseline; approve them one by one',
         });
         continue;
       }
