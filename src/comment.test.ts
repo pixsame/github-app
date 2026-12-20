@@ -32,7 +32,12 @@ describe('comments', () => {
       .query(true)
       .reply(200, [
         { id: 1, body: 'x' },
-        { id: 5, body: 'old <!-- m --> text' },
+        {
+          id: 5,
+          body: 'old <!-- m --> text',
+          user: { type: 'Bot' },
+          performed_via_github_app: { id: 1 },
+        },
       ])
       .patch('/repos/o/r/issues/comments/5', { body: 'new' })
       .reply(200, { id: 5 });
@@ -53,5 +58,40 @@ describe('comments', () => {
     await react(octokit, repo, 9, 'eyes');
     await reply(octokit, repo, 7, 'hi');
     expect(nock.isDone()).toBe(true);
+  });
+
+  it('ignores a forged marker written by a person or by a bot that is not an app', async () => {
+    nock(API)
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .times(3)
+      .reply(200, [
+        { id: 1, body: '<!-- m --> mine', user: { type: 'User' } },
+        { id: 2, body: '<!-- m --> mine', user: { type: 'Bot' } },
+        {
+          id: 3,
+          body: '<!-- m --> mine',
+          user: { type: 'User' },
+          performed_via_github_app: { id: 1 },
+        },
+      ]);
+    expect(await findComment(octokit, repo, 7, '<!-- m -->')).toBeNull();
+  });
+
+  it('does not edit a forged comment but creates its own', async () => {
+    nock(API)
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(200, [
+        { id: 1, body: '<!-- m --> forged', user: { type: 'User' } },
+      ])
+      .post('/repos/o/r/issues/7/comments', { body: 'real' })
+      .reply(201, { id: 2 });
+    expect(await upsertComment(octokit, repo, 7, '<!-- m -->', 'real')).toEqual(
+      {
+        id: 2,
+        created: true,
+      },
+    );
   });
 });

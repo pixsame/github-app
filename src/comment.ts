@@ -34,6 +34,12 @@ export const upsertComment = async (
   return { id: data.id, created: true };
 };
 
+/** A comment written by a GitHub App (bot user, created through an app), not by a person who copied the marker. */
+export const isAppComment = (
+  user: { type?: string } | null | undefined,
+  viaApp: unknown,
+): boolean => user?.type === 'Bot' && Boolean(viaApp);
+
 export const findComment = async (
   octokit: ProbotOctokit,
   { owner, repo }: RepoRef,
@@ -46,7 +52,12 @@ export const findComment = async (
     issue_number: prNumber,
     per_page: 100,
   });
-  const mine = comments.find((c) => c.body?.includes(marker));
+  // anyone can write the marker text into a comment; only an app's own comment is the report
+  const mine = comments.find(
+    (c) =>
+      isAppComment(c.user, c.performed_via_github_app) &&
+      c.body?.includes(marker),
+  );
   return mine ? { id: mine.id, body: mine.body ?? '' } : null;
 };
 

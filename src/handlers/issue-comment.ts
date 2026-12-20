@@ -8,6 +8,7 @@ import { prFromIssueComment } from '../pr.js';
 import { publishReport, runUrlFor } from '../publish.js';
 import { MARKER_PREFIX, parseMarker, type Approval } from '../report.js';
 import { loadRun, readActualImage, type LoadRunDeps } from '../run.js';
+import { verifyRunForApproval } from '../run-binding.js';
 
 /** Aliases accepted next to the configured command. */
 export const BUILTIN_COMMANDS = ['approve-visuals', 'regenerate-visuals'];
@@ -123,6 +124,11 @@ export const handleIssueComment = async (
     headSha: state.sha,
   };
   const runUrl = runUrlFor(payload.repository.html_url, loc.runId, loc.attempt);
+  const unbound = await verifyRunForApproval(octokit, loc, pr);
+  if (unbound) {
+    await refuse(`nothing was committed: ${unbound}.`);
+    return;
+  }
   const loaded = await loadRun(octokit, loc, config, env, deps);
   if (loaded.kind !== 'loaded') {
     await refuse(
@@ -138,6 +144,7 @@ export const handleIssueComment = async (
       repo,
       branch: pr.headRef,
       expectedHeadSha: pr.headSha,
+      runId: loc.runId,
       selection: command.names.length ? { names: command.names } : 'all',
       actor: { login: actor.login, id: actor.id },
       commitMessage: config.commitMessage,

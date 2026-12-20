@@ -286,3 +286,30 @@ export const issueCommentPayload = (
   sender: { login: 'alice', id: 1, type: 'User' },
   ...overrides,
 });
+
+/** The workflow run as the API returns it, bound to the default PR (`o/r`, branch `feat/x`). */
+export const workflowRunData = (overrides: Record<string, unknown> = {}) => ({
+  id: 555,
+  head_sha: HEAD_SHA,
+  head_branch: 'feat/x',
+  event: 'pull_request',
+  repository: { full_name: 'o/r' },
+  head_repository: { full_name: 'o/r' },
+  ...overrides,
+});
+
+export const mockWorkflowRun = (
+  scope: nock.Scope,
+  overrides: Record<string, unknown> = {},
+) =>
+  scope
+    .get('/repos/o/r/actions/runs/555')
+    .reply(200, workflowRunData(overrides));
+
+/** A comment written by the app itself, which is the only kind the report is read from. */
+export const appComment = (id: number, body: string) => ({
+  id,
+  body,
+  user: { login: 'pixsame[bot]', type: 'Bot' },
+  performed_via_github_app: { id: 123 },
+});

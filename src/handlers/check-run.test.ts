@@ -5,6 +5,7 @@ import { entryKey, keyHash } from '../manifest.js';
 import { renderMarker } from '../report.js';
 import {
   API,
+  appComment,
   checkRunPayload,
   createTestProbot,
   entry,
@@ -13,6 +14,7 @@ import {
   HEAD_SHA,
   mockArtifact,
   mockAuth,
+  mockWorkflowRun,
   mockNoConfig,
   OTHER_SHA,
   pull,
@@ -24,6 +26,7 @@ afterEach(() => nock.cleanAll());
 
 const HASH = keyHash(entryKey(entry()));
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
+const BASELINE_DIR = 'cypress/e2e/__image_snapshots__';
 const marker = renderMarker({ runId: 555, attempt: 1, sha: HEAD_SHA });
 
 const receive = async (payload: unknown) => {
@@ -55,7 +58,7 @@ const mockRepublish = (scope: nock.Scope, onComment: (body: string) => void) =>
     .reply(200, {})
     .get('/repos/o/r/issues/7/comments')
     .query(true)
-    .reply(200, [{ id: 2, body: `${marker}\nold report` }])
+    .reply(200, [appComment(2, `${marker}\nold report`)])
     .patch('/repos/o/r/issues/comments/2', (body) => {
       onComment(body.body);
       return true;
@@ -73,6 +76,7 @@ describe('check_run.requested_action', () => {
     scope
       .get('/repos/o/r/collaborators/alice/permission')
       .reply(200, { permission: 'write' });
+    mockWorkflowRun(scope);
     mockArtifact(scope);
     scope
       .patch(
@@ -85,6 +89,9 @@ describe('check_run.requested_action', () => {
       .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
       .query(true)
       .reply(404, {})
+      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+      .query(true)
+      .reply(200, [])
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'blob-1' })
       .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
@@ -134,6 +141,59 @@ describe('check_run.requested_action', () => {
     expect(output).toMatchObject({ title: 'Approval refused' });
   });
 
+  it('refuses to approve from a run of another branch or a fork and writes nothing', async () => {
+    for (const run of [
+      { head_branch: 'other-branch' },
+      { head_repository: { full_name: 'fork/r' } },
+      { head_sha: OTHER_SHA },
+    ]) {
+      let output: Record<string, unknown> | undefined;
+      const scope = nock(API);
+      mockAuth(scope);
+      scope.get('/repos/o/r/pulls/7').reply(200, pull());
+      mockNoConfig(scope);
+      scope
+        .get('/repos/o/r/collaborators/alice/permission')
+        .reply(200, { permission: 'write' });
+      mockWorkflowRun(scope, run);
+      scope
+        .patch('/repos/o/r/check-runs/77', (body) => {
+          output = body.output;
+          return true;
+        })
+        .reply(200, {});
+
+      await receive(checkRunPayload(`555.1.${HASH}`, 'approve'));
+
+      // no artifact, ref, blob or commit call was mocked: a write would have failed the test
+      expect(scope.isDone()).toBe(true);
+      expect(output).toMatchObject({ title: 'Approval refused' });
+      nock.cleanAll();
+    }
+  });
+
+  it('refuses a bot as the person who clicked', async () => {
+    let output: Record<string, unknown> | undefined;
+    const scope = nock(API);
+    mockAuth(scope);
+    scope.get('/repos/o/r/pulls/7').reply(200, pull());
+    mockNoConfig(scope);
+    scope
+      .patch('/repos/o/r/check-runs/77', (body) => {
+        output = body.output;
+        return true;
+      })
+      .reply(200, {});
+
+    await receive({
+      ...checkRunPayload('555.1', 'approve-all'),
+      sender: { login: 'dependabot[bot]', id: 5, type: 'Bot' },
+    });
+
+    expect(scope.isDone()).toBe(true);
+    expect(output).toMatchObject({ title: 'Approval refused' });
+  });
+
   it('explains when the branch moved since the report', async () => {
     const titles: string[] = [];
     const scope = nock(API);
@@ -148,6 +208,7 @@ describe('check_run.requested_action', () => {
     scope
       .get('/repos/o/r/collaborators/alice/permission')
       .reply(200, { permission: 'admin' });
+    mockWorkflowRun(scope);
     mockArtifact(scope);
     scope
       .patch('/repos/o/r/check-runs/77', (body) => {

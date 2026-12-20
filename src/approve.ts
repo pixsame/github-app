@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { ProbotOctokit } from 'probot';
 import type { RepoRef } from './comment.js';
+import {
+  APPROVAL_LIMITS,
+  checkEntryBinding,
+  checkEntryPaths,
+  checkImageBytes,
+  oneLine,
+} from './approval-guard.js';
 import { renderTemplate } from './config.js';
 import {
   needsHuman,
@@ -8,6 +15,7 @@ import {
   type MergedEntry,
   type MergedRun,
 } from './manifest.js';
+import { inspectPath } from './tree-guard.js';
 
 export type Selection = 'all' | { keyHashes: string[] } | { names: string[] };
 
@@ -17,6 +25,8 @@ export type ApproveRequest = RepoRef & {
   branch: string;
   /** Head SHA the report was made for; the branch must still point at it. */
   expectedHeadSha: string;
+  /** Workflow run the report was made for; manifests that name another run are refused. */
+  runId?: number;
   selection: Selection;
   actor: Actor;
   commitMessage: string;
@@ -54,8 +64,9 @@ export const renderCommitMessage = (
 ) =>
   renderTemplate(template, {
     count: vars.count,
-    names: vars.names.join(', '),
-    user: vars.user,
+    // names come from the manifest: keep them on one line so they cannot add trailers
+    names: vars.names.map((name) => oneLine(name)).join(', '),
+    user: oneLine(vars.user),
     run: vars.run,
   });
 
@@ -138,6 +149,8 @@ export const approve = async (
       [];
     const approved: MergedEntry[] = [];
     const approveAll = req.selection === 'all';
+    const claimed = new Set<string>();
+    let totalBytes = 0;
 
     for (const merged of entries) {
       const { entry } = merged;
@@ -163,6 +176,31 @@ export const approve = async (
         });
         continue;
       }
+      const refusal =
+        checkEntryPaths(merged) ??
+        checkEntryBinding(merged, {
+          repository: `${owner}/${repo}`,
+          expectedHeadSha: req.expectedHeadSha,
+          runId: req.runId,
+        });
+      if (refusal) {
+        skipped.push({ entry: merged, reason: refusal });
+        continue;
+      }
+      if (approved.length >= APPROVAL_LIMITS.maxFiles) {
+        skipped.push({
+          entry: merged,
+          reason: `at most ${APPROVAL_LIMITS.maxFiles} screenshots per approval; approve the rest by name`,
+        });
+        continue;
+      }
+      if (claimed.has(merged.repoPaths.baseline.toLowerCase())) {
+        skipped.push({
+          entry: merged,
+          reason: 'another selected screenshot writes the same baseline',
+        });
+        continue;
+      }
       const bytes = await deps.readActual(merged);
       if (!bytes) {
         skipped.push({
@@ -171,13 +209,30 @@ export const approve = async (
         });
         continue;
       }
+      const badImage = checkImageBytes(bytes, merged.entry.hashes?.actual);
+      if (badImage) {
+        skipped.push({ entry: merged, reason: badImage });
+        continue;
+      }
+      if (totalBytes + bytes.length > APPROVAL_LIMITS.maxTotalBytes) {
+        skipped.push({
+          entry: merged,
+          reason: 'the images of this approval are too large together',
+        });
+        continue;
+      }
       const wanted = gitBlobSha(bytes);
-      const current = await existingBlobSha(
+      const found = await inspectPath(
         octokit,
         repoRef,
         headSha,
         merged.repoPaths.baseline,
       );
+      if (found.state === 'blocked') {
+        skipped.push({ entry: merged, reason: found.reason });
+        continue;
+      }
+      const current = found.state === 'file' ? found.sha : null;
       if (current === wanted) {
         skipped.push({ entry: merged, reason: 'already approved' });
         continue;
@@ -195,6 +250,8 @@ export const approve = async (
         sha: blob.sha,
       });
       approved.push(merged);
+      claimed.add(merged.repoPaths.baseline.toLowerCase());
+      totalBytes += bytes.length;
     }
 
     if (tree.length === 0) {

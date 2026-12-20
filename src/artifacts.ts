@@ -58,6 +58,35 @@ export type FetchLike = (url: string) => Promise<{
 }>;
 
 /**
+ * The artifact download URL comes from GitHub's redirect; still, only fetch
+ * `https` URLs that name a host (no credentials, no IP literal, no `localhost`
+ * or single-label name), so a surprising redirect cannot reach the internal network.
+ */
+export const assertSafeDownloadUrl = (location: string): void => {
+  let url: URL;
+  try {
+    url = new URL(location);
+  } catch {
+    throw new Error('Artifact download URL is not a valid URL');
+  }
+  const host = url.hostname.toLowerCase();
+  const isIpLiteral = host.startsWith('[') || /^[\d.]+$/.test(host);
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    isIpLiteral ||
+    !host.includes('.') ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.local')
+  ) {
+    throw new Error('Artifact download URL is not an allowed https URL');
+  }
+};
+
+/**
  * Streams an artifact zip to disk. GitHub answers the download endpoint with
  * a redirect to a pre-signed URL; following it manually keeps the zip out of
  * memory and lets the size cap kick in before anything is written.
@@ -86,6 +115,7 @@ export const downloadArtifactZip = async (
       `Artifact ${artifactId}: expected a redirect, got HTTP ${response.status}`,
     );
   }
+  assertSafeDownloadUrl(location);
   const download = await fetchImpl(location);
   if (!download.ok || !download.body) {
     throw new Error(
@@ -114,6 +144,10 @@ export const downloadArtifactZip = async (
   return bytes;
 };
 
+/** Caps against zip bombs: number of entries read and bytes written to disk for one archive. */
+export const DEFAULT_MAX_ENTRIES = 10_000;
+export const DEFAULT_MAX_TOTAL_BYTES = 1024 ** 3;
+
 export type ExtractedFile = { size: number; path: string };
 /** Zip entry path (POSIX) → extracted file. */
 export type ExtractedFiles = Map<string, ExtractedFile>;
@@ -133,13 +167,21 @@ export const extractZip = async (
   {
     keep,
     maxFileBytes,
-  }: { keep: (zipEntryPath: string) => boolean; maxFileBytes: number },
+    maxEntries = DEFAULT_MAX_ENTRIES,
+    maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES,
+  }: {
+    keep: (zipEntryPath: string) => boolean;
+    maxFileBytes: number;
+    maxEntries?: number;
+    maxTotalBytes?: number;
+  },
 ): Promise<ExtractedFiles> => {
   const zipfile = await yauzl.openPromise(zipPath, {
     lazyEntries: true,
     autoClose: true,
   });
   const files: ExtractedFiles = new Map();
+  let total = 0;
 
   await new Promise<void>((resolve, reject) => {
     zipfile.on('error', reject);
@@ -147,6 +189,10 @@ export const extractZip = async (
     zipfile.on('entry', (entry: yauzl.Entry) => {
       void (async () => {
         try {
+          // sizes are verified by yauzl while streaming, so a lying header errors out
+          if (zipfile.entryCount > maxEntries) {
+            throw new ArtifactTooLargeError(maxEntries, zipfile.entryCount);
+          }
           const name = entry.fileName;
           const target = path.join(destDir, ...name.split('/'));
           const wanted =
@@ -156,6 +202,10 @@ export const extractZip = async (
             keep(name) &&
             entry.uncompressedSize <= maxFileBytes;
           if (wanted) {
+            total += entry.uncompressedSize;
+            if (total > maxTotalBytes) {
+              throw new ArtifactTooLargeError(maxTotalBytes, total);
+            }
             await mkdir(path.dirname(target), { recursive: true });
             const stream = await zipfile.openReadStreamPromise(entry);
             await pipeline(stream, createWriteStream(target));

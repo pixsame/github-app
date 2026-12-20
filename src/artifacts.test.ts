@@ -7,6 +7,7 @@ import { ProbotOctokit } from 'probot';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   ArtifactTooLargeError,
+  assertSafeDownloadUrl,
   downloadArtifactZip,
   extractZip,
   findEntryFile,
@@ -217,7 +218,7 @@ describe('extractZip', () => {
         keep: keepImagesAndManifests,
         maxFileBytes: 100,
       }),
-    ).rejects.toThrow(/invalid relative path/);
+    ).rejects.toThrow(/invalid relative path|absolute path/);
     expect(existsSync(path.join(dir, 'escape.png'))).toBe(false);
   });
 });
@@ -281,4 +282,123 @@ describe('findManifestFiles', () => {
       ),
     ).toEqual(['reports/vr.json']);
   });
+});
+
+describe('assertSafeDownloadUrl', () => {
+  it('accepts https URLs with a public-looking host', () => {
+    expect(() =>
+      assertSafeDownloadUrl('https://blob.example.test/9.zip?sig=abc'),
+    ).not.toThrow();
+  });
+
+  it.each([
+    'http://blob.example.test/9.zip',
+    'file:///etc/passwd',
+    'https://127.0.0.1/9.zip',
+    'https://169.254.169.254/latest/meta-data',
+    'https://[::1]/9.zip',
+    'https://localhost/9.zip',
+    'https://app.localhost/9.zip',
+    'https://intranet/9.zip',
+    'https://svc.internal/9.zip',
+    'https://user:pw@blob.example.test/9.zip',
+    'not a url',
+  ])('refuses %s', (url) => {
+    expect(() => assertSafeDownloadUrl(url)).toThrow(/download URL/);
+  });
+
+  it('is enforced before anything is fetched', async () => {
+    nock(API)
+      .get('/repos/o/r/actions/artifacts/9/zip')
+      .reply(302, '', { location: 'http://169.254.169.254/x' });
+    let fetched = false;
+    await expect(
+      downloadArtifactZip(
+        octokit,
+        { owner: 'o', repo: 'r', artifactId: 9 },
+        path.join(await tmpDir(), 'a.zip'),
+        {
+          maxBytes: 100,
+          fetchImpl: () => {
+            fetched = true;
+            return fetchZip(zipOf({ 'a.png': png('a') }))('x');
+          },
+        },
+      ),
+    ).rejects.toThrow(/download URL/);
+    expect(fetched).toBe(false);
+  });
+});
+
+describe('extractZip zip bomb limits', () => {
+  const zipAt = async (files: Record<string, Buffer | string>) => {
+    const dir = await tmpDir();
+    const zipPath = path.join(dir, 'a.zip');
+    await writeFile(zipPath, zipOf(files));
+    return { zipPath, out: path.join(dir, 'out') };
+  };
+
+  it('refuses archives with too many entries', async () => {
+    const { zipPath, out } = await zipAt({
+      'a.png': png('a'),
+      'b.png': png('b'),
+      'c.png': png('c'),
+    });
+    await expect(
+      extractZip(zipPath, out, {
+        keep: keepImagesAndManifests,
+        maxFileBytes: 1000,
+        maxEntries: 2,
+      }),
+    ).rejects.toBeInstanceOf(ArtifactTooLargeError);
+  });
+
+  it('refuses archives whose kept files add up to too much', async () => {
+    const { zipPath, out } = await zipAt({
+      'a.png': Buffer.alloc(600),
+      'b.png': Buffer.alloc(600),
+    });
+    await expect(
+      extractZip(zipPath, out, {
+        keep: keepImagesAndManifests,
+        maxFileBytes: 1000,
+        maxTotalBytes: 1000,
+      }),
+    ).rejects.toBeInstanceOf(ArtifactTooLargeError);
+  });
+
+  it('does not count skipped files against the total', async () => {
+    const { zipPath, out } = await zipAt({
+      'a.png': Buffer.alloc(600),
+      'notes.txt': Buffer.alloc(5000),
+    });
+    const files = await extractZip(zipPath, out, {
+      keep: keepImagesAndManifests,
+      maxFileBytes: 1000,
+      maxTotalBytes: 1000,
+    });
+    expect([...files.keys()]).toEqual(['a.png']);
+  });
+
+  it.each([
+    '../evil.png',
+    '/abs.png',
+    'a/../../evil.png',
+    'a\\..\\..\\evil.png',
+  ])(
+    'rejects the archive for the unsafe entry name %s and writes nothing outside',
+    async (name) => {
+      const { zipPath, out } = await zipAt({
+        [name]: png('e'),
+        'ok.png': png('ok'),
+      });
+      await expect(
+        extractZip(zipPath, out, {
+          keep: keepImagesAndManifests,
+          maxFileBytes: 1000,
+        }),
+      ).rejects.toThrow(/invalid relative path|absolute path/);
+      expect(existsSync(path.join(out, '..', 'evil.png'))).toBe(false);
+    },
+  );
 });

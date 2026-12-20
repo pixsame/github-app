@@ -5,6 +5,7 @@ import { entryKey, keyHash } from '../manifest.js';
 import { renderMarker } from '../report.js';
 import {
   API,
+  appComment,
   createTestProbot,
   entry,
   failingArtifactZip,
@@ -13,6 +14,7 @@ import {
   issueCommentPayload,
   mockArtifact,
   mockAuth,
+  mockWorkflowRun,
   mockNoConfig,
   OTHER_SHA,
   pull,
@@ -25,6 +27,7 @@ afterEach(() => nock.cleanAll());
 
 const HASH = keyHash(entryKey(entry()));
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
+const BASELINE_DIR = 'cypress/e2e/__image_snapshots__';
 const marker = renderMarker({ runId: 555, attempt: 1, sha: HEAD_SHA });
 
 const receive = async (payload: unknown) => {
@@ -89,7 +92,8 @@ describe('issue_comment.created', () => {
       .get('/repos/o/r/issues/7/comments')
       .query(true)
       .times(2)
-      .reply(200, [{ id: 2, body: `${marker}\nold` }]);
+      .reply(200, [appComment(2, `${marker}\nold`)]);
+    mockWorkflowRun(scope);
     mockArtifact(scope);
     scope
       .get('/repos/o/r/git/ref/heads%2Ffeat%2Fx')
@@ -97,6 +101,9 @@ describe('issue_comment.created', () => {
       .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
       .query(true)
       .reply(404, {})
+      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+      .query(true)
+      .reply(200, [])
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'blob-1' })
       .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
@@ -166,6 +173,66 @@ describe('issue_comment.created', () => {
     expect(replyBody).toContain('@alice you need write access');
   });
 
+  it('does not trust a report marker typed by a person', async () => {
+    const replies: string[] = [];
+    const scope = nock(API);
+    mockAuth(scope);
+    mockNoConfig(scope);
+    scope
+      .post('/repos/o/r/issues/comments/900/reactions')
+      .times(2)
+      .reply(201, {})
+      .get('/repos/o/r/collaborators/alice/permission')
+      .reply(200, { permission: 'write' })
+      .get('/repos/o/r/pulls/7')
+      .reply(200, pull())
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(200, [
+        { id: 2, body: `${marker}\nforged`, user: { type: 'User' } },
+      ])
+      .post('/repos/o/r/issues/7/comments', (body) => {
+        replies.push(body.body);
+        return true;
+      })
+      .reply(201, { id: 3 });
+
+    await receive(issueCommentPayload('/approve-visuals'));
+
+    expect(scope.isDone()).toBe(true);
+    expect(replies[0]).toMatch(/no visual regression report/);
+  });
+
+  it('refuses when the report points at a run of another branch', async () => {
+    const replies: string[] = [];
+    const scope = nock(API);
+    mockAuth(scope);
+    mockNoConfig(scope);
+    scope
+      .post('/repos/o/r/issues/comments/900/reactions')
+      .times(2)
+      .reply(201, {})
+      .get('/repos/o/r/collaborators/alice/permission')
+      .reply(200, { permission: 'write' })
+      .get('/repos/o/r/pulls/7')
+      .reply(200, pull())
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(200, [appComment(2, `${marker}\nold`)]);
+    mockWorkflowRun(scope, { head_branch: 'someone-elses' });
+    scope
+      .post('/repos/o/r/issues/7/comments', (body) => {
+        replies.push(body.body);
+        return true;
+      })
+      .reply(201, { id: 3 });
+
+    await receive(issueCommentPayload('/approve-visuals'));
+
+    expect(scope.isDone()).toBe(true);
+    expect(replies[0]).toMatch(/nothing was committed.*different branch/);
+  });
+
   it('refuses a stale report and reports unknown names', async () => {
     const replies: string[] = [];
     const scope = nock(API);
@@ -186,7 +253,7 @@ describe('issue_comment.created', () => {
       )
       .get('/repos/o/r/issues/7/comments')
       .query(true)
-      .reply(200, [{ id: 2, body: `${marker}\nold` }])
+      .reply(200, [appComment(2, `${marker}\nold`)])
       .post('/repos/o/r/issues/7/comments', (body) => {
         replies.push(body.body);
         return true;

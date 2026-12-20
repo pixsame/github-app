@@ -1,5 +1,6 @@
 import type { ApplicationFunction } from 'probot';
 import type { FetchLike } from './artifacts.js';
+import { assertSafeEnv } from './env-guard.js';
 import { readEnv, type Env } from './env.js';
 import { handleCheckRun } from './handlers/check-run.js';
 import { handleIssueComment } from './handlers/issue-comment.js';
@@ -38,5 +39,7 @@ export const createApp =
       }),
     );
   };
+
+assertSafeEnv();
 
 export default createApp({ env: readEnv() });

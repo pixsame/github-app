@@ -25,8 +25,18 @@ export type ImageRef = {
 const base64url = (input: Buffer | string) =>
   Buffer.from(input).toString('base64url');
 
+/**
+ * Full HMAC-SHA256 (256 bits, 43 base64url characters). The key is derived per
+ * purpose so the image secret is never used raw, even when it falls back to
+ * the webhook secret.
+ */
 const sign = (payload: string, secret: string) =>
-  createHmac('sha256', secret).update(payload).digest('base64url').slice(0, 32);
+  createHmac(
+    'sha256',
+    createHmac('sha256', secret).update('pixsame:image-link:v2').digest(),
+  )
+    .update(payload)
+    .digest('base64url');
 
 export const signImageToken = (
   ref: Omit<ImageRef, 'e'>,
@@ -209,6 +219,9 @@ export const createImageHandler =
       'cache-control': 'private, max-age=86400',
       'x-robots-tag': 'noindex',
       'content-type': 'image/png',
+      // the bytes come from an artifact: never let a browser treat them as anything but an image
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; sandbox",
     };
     const resolved = await resolve(ref);
     if (!resolved) {

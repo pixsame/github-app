@@ -22,6 +22,21 @@ const ref = { i: 1, o: 'o', r: 'r', run: 555, a: 9, p: 'shots/a.png' };
 // the handler tests below talk to a local http server
 beforeAll(() => nock.enableNetConnect(/127\.0\.0\.1/));
 
+describe('image token signature', () => {
+  it('is the full 256-bit HMAC (43 base64url characters)', () => {
+    const [, signature] = signImageToken(ref, 60, 's').split('.');
+    expect(signature).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  it('rejects truncated, extended and other-secret signatures', () => {
+    const now = 1_700_000_000_000;
+    const token = signImageToken(ref, 60, 's', now);
+    expect(verifyImageToken(token.slice(0, -11), 's', now)).toBeNull();
+    expect(verifyImageToken(`${token}A`, 's', now)).toBeNull();
+    expect(verifyImageToken(token, 'other', now)).toBeNull();
+  });
+});
+
 describe('image tokens', () => {
   it('round-trips and expires', () => {
     const now = 1_700_000_000_000;
@@ -119,6 +134,8 @@ describe('image handler', () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get('content-type')).toBe('image/png');
     expect(ok.headers.get('x-robots-tag')).toBe('noindex');
+    expect(ok.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(ok.headers.get('content-security-policy')).toContain('sandbox');
     expect(Buffer.from(await ok.arrayBuffer())).toEqual(png('cached'));
 
     const head = await fetch(`${base}/img/${token}`, { method: 'HEAD' });

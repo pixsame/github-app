@@ -8,6 +8,7 @@ import {
   entry,
   HEAD_SHA,
   manifest,
+  must,
   OTHER_SHA,
   png,
 } from './test-utils.js';
@@ -21,6 +22,7 @@ beforeAll(() => nock.disableNetConnect());
 afterEach(() => nock.cleanAll());
 
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
+const BASELINE_DIR = 'cypress/e2e/__image_snapshots__';
 const run = () =>
   mergeManifests([
     {
@@ -148,6 +150,9 @@ describe('approve', () => {
       .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
       .query({ ref: HEAD_SHA })
       .reply(404, { message: 'Not Found' })
+      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+      .query(true)
+      .reply(200, [])
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'new-blob' })
       .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
@@ -185,6 +190,9 @@ describe('approve', () => {
       .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
       .query({ ref: HEAD_SHA })
       .reply(404, {})
+      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+      .query(true)
+      .reply(200, [])
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'new-blob' })
       .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
@@ -213,6 +221,9 @@ describe('approve', () => {
       .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
       .query({ ref: HEAD_SHA })
       .reply(404, {})
+      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+      .query(true)
+      .reply(200, [])
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'new-blob' })
       .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
@@ -265,5 +276,182 @@ describe('approve', () => {
     );
     expect(named.unknown).toEqual(['ghost_#0']);
     expect(named.skipped[0]?.reason).toBe('status is `passed`');
+  });
+
+  describe('hardening', () => {
+    const runOf = (
+      overrides: Parameters<typeof entry>[0] = {},
+      manifestOverrides: Parameters<typeof manifest>[1] = {},
+    ) =>
+      mergeManifests([
+        {
+          artifactId: 9,
+          artifactName: 'test',
+          zipPath: 'm.json',
+          manifest: manifest([entry(overrides)], manifestOverrides),
+        },
+      ]);
+    const atPath = (baseline: string) => ({
+      images: {
+        baseline: { path: baseline },
+        actual: { path: 'a.actual.png' },
+        diff: { path: null },
+      },
+    });
+
+    it.each([
+      '../escape.png',
+      'cypress/../../escape.png',
+      '/abs/escape.png',
+      'a\\..\\escape.png',
+      '.github/workflows/ci.png',
+      '.git/hooks/x.png',
+      'src/.hidden/x.png',
+      'node_modules/x/y.png',
+      'cypress/e2e/home.svg',
+      'cypress/e2e/home.png.sh',
+      'cypress/e2e/home',
+    ])(
+      'never writes to %s and makes no GitHub write call',
+      async (baseline) => {
+        // no blob/tree/commit/contents mock: any call would fail the test
+        ref().reply(200, { object: { sha: HEAD_SHA } });
+        const result = await approve(octokit, request, {
+          run: runOf(atPath(baseline)),
+          readActual: async () => png('x'),
+        });
+        expect(result.commitSha).toBeNull();
+        expect(result.approved).toEqual([]);
+        expect(result.skipped).toHaveLength(1);
+        expect(nock.pendingMocks()).toEqual([]);
+      },
+    );
+
+    it('refuses an actual image that is not a PNG', async () => {
+      ref().reply(200, { object: { sha: HEAD_SHA } });
+      const result = await approve(octokit, request, {
+        run: run(),
+        readActual: async () => Buffer.from('<script>alert(1)</script>'),
+      });
+      expect(result.commitSha).toBeNull();
+      expect(result.skipped[0]?.reason).toMatch(/not a PNG/);
+    });
+
+    it('refuses an image whose hash differs from the manifest', async () => {
+      ref().reply(200, { object: { sha: HEAD_SHA } });
+      const result = await approve(octokit, request, {
+        run: runOf({ hashes: { actual: 'e'.repeat(64) } }),
+        readActual: async () => png('x'),
+      });
+      expect(result.commitSha).toBeNull();
+      expect(result.skipped[0]?.reason).toMatch(/hash/);
+    });
+
+    it('refuses manifests of another repository, run or commit', async () => {
+      for (const ci of [
+        { repository: 'evil/r' },
+        { runId: '1' },
+        { pullRequest: { number: 7, headSha: OTHER_SHA } },
+      ]) {
+        ref().reply(200, { object: { sha: HEAD_SHA } });
+        const base = manifest().ci;
+        const result = await approve(
+          octokit,
+          { ...request, runId: 555 },
+          {
+            run: runOf({}, { ci: { ...must(base), ...ci } }),
+            readActual: async () => png('x'),
+          },
+        );
+        expect(result.commitSha).toBeNull();
+        expect(result.skipped).toHaveLength(1);
+      }
+    });
+
+    it.each(['symlink', 'submodule'])(
+      'does not replace a %s at the baseline path',
+      async (type) => {
+        ref().reply(200, { object: { sha: HEAD_SHA } });
+        nock(API)
+          .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
+          .query({ ref: HEAD_SHA })
+          .reply(200, { type, sha: 'x' });
+        const result = await approve(octokit, request, {
+          run: run(),
+          readActual: async () => png('x'),
+        });
+        expect(result.commitSha).toBeNull();
+        expect(result.skipped[0]?.reason).toContain(type);
+      },
+    );
+
+    it('keeps manifest-controlled names out of the commit message structure', async () => {
+      let message = '';
+      ref().reply(200, { object: { sha: HEAD_SHA } });
+      nock(API)
+        .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
+        .query({ ref: HEAD_SHA })
+        .reply(200, { type: 'file', sha: 'old' })
+        .post('/repos/o/r/git/blobs')
+        .reply(201, { sha: 'b' })
+        .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
+        .reply(200, { tree: { sha: 't0' } })
+        .post('/repos/o/r/git/trees')
+        .reply(201, { sha: 't1' })
+        .post('/repos/o/r/git/commits', (body) => {
+          message = body.message;
+          return true;
+        })
+        .reply(201, { sha: 'c1' })
+        .patch('/repos/o/r/git/refs/heads%2Ffeat%2Fx')
+        .reply(200, {});
+      await approve(octokit, request, {
+        run: runOf({ name: 'x\n\nCo-authored-by: Victim <v@example.com>' }),
+        readActual: async () => png('x'),
+      });
+      expect(message).not.toContain('\n');
+      expect(message).toBe(
+        'test: approve 1 (x Co-authored-by: Victim <v@example.com>) by alice',
+      );
+    });
+
+    it('writes a baseline path only once per commit and respects the file limit', async () => {
+      const two = mergeManifests([
+        {
+          artifactId: 9,
+          artifactName: 'test',
+          zipPath: 'm.json',
+          manifest: manifest([
+            entry(),
+            entry({ name: 'other_#0', variant: 'v2' }),
+          ]),
+        },
+      ]);
+      ref().reply(200, { object: { sha: HEAD_SHA } });
+      nock(API)
+        .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
+        .query({ ref: HEAD_SHA })
+        .reply(200, { type: 'file', sha: 'old' })
+        .post('/repos/o/r/git/blobs')
+        .reply(201, { sha: 'b' })
+        .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
+        .reply(200, { tree: { sha: 't0' } })
+        .post('/repos/o/r/git/trees', (body) => body.tree.length === 1)
+        .reply(201, { sha: 't1' })
+        .post('/repos/o/r/git/commits')
+        .reply(201, { sha: 'c1' })
+        .patch('/repos/o/r/git/refs/heads%2Ffeat%2Fx')
+        .reply(200, {});
+      const result = await approve(
+        octokit,
+        {
+          ...request,
+          selection: { names: ['home_#0', 'other_#0'] },
+        },
+        { run: two, readActual: async () => png('x') },
+      );
+      expect(result.approved).toHaveLength(1);
+      expect(result.skipped[0]?.reason).toMatch(/same baseline/);
+    });
   });
 });

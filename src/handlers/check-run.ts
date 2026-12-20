@@ -8,6 +8,7 @@ import { prFromCheckRun } from '../pr.js';
 import { publishReport, runUrlFor } from '../publish.js';
 import type { Approval } from '../report.js';
 import { loadRun, readActualImage, type LoadRunDeps } from '../run.js';
+import { verifyRunForApproval } from '../run-binding.js';
 
 export const handleCheckRun = async (
   context: Context<'check_run.requested_action'>,
@@ -95,6 +96,12 @@ export const handleCheckRun = async (
     return;
   }
 
+  const unbound = await verifyRunForApproval(octokit, loc, pr);
+  if (unbound) {
+    await explain('Approval refused', `Nothing was committed: ${unbound}.`);
+    return;
+  }
+
   const loaded = await loadRun(octokit, loc, config, env, deps);
   if (loaded.kind !== 'loaded') {
     await explain(
@@ -123,6 +130,7 @@ export const handleCheckRun = async (
       repo,
       branch: pr.headRef,
       expectedHeadSha: payload.check_run.head_sha,
+      runId: loc.runId,
       selection,
       actor: { login: actor.login, id: actor.id },
       commitMessage: config.commitMessage,
