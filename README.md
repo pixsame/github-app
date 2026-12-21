@@ -43,9 +43,10 @@ How the manifest maps onto what the app does:
        name: visual-regression
        path: |
          test-results/visual-regression-manifest.*.json
-         test-results/**/*.png
-         tests/**/*-snapshots/**
+         tests/**/__image_snapshots__/**
    ```
+
+   The writer leaves `<name>.actual.png` and `<name>.diff.png` of a failed comparison next to the baseline (default `imagesPath`: `{spec_path}/__image_snapshots__`); upload whatever your `imagesPath` resolves to. For Playwright's own `toHaveScreenshot()` output (converted with `fromPlaywrightReport`) add `test-results/**/*.png` and `tests/**/*-snapshots/**`.
 
    Upload the images so that their position relative to the manifest is kept (one `upload-artifact` step with all the paths, as above). When the images come in other artifacts or from another root, the app falls back to matching their repository path against the files of every artifact.
 
