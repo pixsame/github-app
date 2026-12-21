@@ -17,6 +17,7 @@ import type { Config } from './config.js';
 import type { Env } from './env.js';
 import {
   cacheDirFor,
+  createBusyError,
   imageUrl,
   signImageToken,
   type ImageRef,
@@ -62,7 +63,11 @@ export type EmptyRun = {
   warnings: string[];
 };
 
-export type LoadRunDeps = { fetchImpl?: FetchLike };
+export type LoadRunDeps = {
+  fetchImpl?: FetchLike;
+  /** Fail with a busy error (instead of waiting) when the download queue is full; set for image requests. */
+  rejectWhenBusy?: boolean;
+};
 
 /**
  * Layout of one cached artifact (`dir`): `index-v2.json` (written by this
@@ -172,6 +177,44 @@ const downloadAndExtract = async (
   }
 };
 
+type Gate = { acquire: (rejectWhenBusy: boolean) => Promise<() => void> };
+
+const createGate = (limit: number, maxQueue: number): Gate => {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  const release = () => {
+    const next = waiting.shift();
+    // hand the slot over directly so `active` never dips below the waiters
+    if (next) next();
+    else active -= 1;
+  };
+  return {
+    acquire: async (rejectWhenBusy) => {
+      if (active < limit) {
+        active += 1;
+        return release;
+      }
+      if (rejectWhenBusy && waiting.length >= maxQueue) {
+        throw createBusyError(5);
+      }
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      return release;
+    },
+  };
+};
+
+/** One gate per env, so the cap holds across all callers of the running app. */
+const gates = new WeakMap<Env, Gate>();
+
+const gateFor = (env: Env): Gate => {
+  let gate = gates.get(env);
+  if (!gate) {
+    gate = createGate(env.maxConcurrentDownloads, env.maxDownloadQueue);
+    gates.set(env, gate);
+  }
+  return gate;
+};
+
 const inFlight = new Map<string, Promise<ExtractedFiles>>();
 
 /**
@@ -198,7 +241,20 @@ export const ensureArtifact = async (
   const work = (async () => {
     const cached = await readCached(dir);
     if (cached) return cached;
-    return downloadAndExtract(octokit, loc, artifact.id, dir, env, deps);
+    // only cache misses take a slot: hits stay cheap whatever the downloads do
+    const release = await gateFor(env).acquire(deps.rejectWhenBusy === true);
+    try {
+      return await downloadAndExtract(
+        octokit,
+        loc,
+        artifact.id,
+        dir,
+        env,
+        deps,
+      );
+    } finally {
+      release();
+    }
   })().finally(() => inFlight.delete(dir));
   inFlight.set(dir, work);
   return work;
@@ -384,7 +440,10 @@ export const resolveImage = async (
   };
   try {
     return fromFiles(
-      await ensureArtifact(octokit, loc, { id: ref.a }, env, deps),
+      await ensureArtifact(octokit, loc, { id: ref.a }, env, {
+        ...deps,
+        rejectWhenBusy: true,
+      }),
     );
   } catch (error) {
     const status = (error as { status?: number }).status;

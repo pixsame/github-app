@@ -34,6 +34,11 @@ export const createApp =
     options.addHandler?.(
       createImageHandler({
         secret: env.imageUrlSecret,
+        rateLimit: {
+          perMinute: env.imageRateLimitPerMinute,
+          burst: env.imageRateLimitBurst,
+          trustProxyHeader: env.trustProxyHeader,
+        },
         resolve: async (ref) =>
           resolveImage(await app.auth(ref.i), ref, env, deps),
       }),

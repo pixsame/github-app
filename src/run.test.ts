@@ -3,8 +3,9 @@ import nock from 'nock';
 import { ProbotOctokit } from 'probot';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from './config.js';
-import { verifyImageToken } from './images.js';
+import { isBusyError, verifyImageToken } from './images.js';
 import {
+  ensureArtifact,
   imageUrlsFor,
   loadRun,
   locateImage,
@@ -202,5 +203,83 @@ describe('resolveImage', () => {
     await expect(
       resolveImage(octokit, { ...ref, a: 11 }, env),
     ).rejects.toThrow();
+  });
+});
+
+describe('download cap', () => {
+  const cacheMisses = (count: number) => {
+    nock(API)
+      .persist()
+      .get(/\/repos\/o\/r\/actions\/artifacts\/\d+\/zip/)
+      .reply(302, '', { location: 'https://blob.example.test/x.zip' });
+    let running = 0;
+    let peak = 0;
+    const zip = fetchZip(failingArtifactZip());
+    const fetchImpl: typeof zip = async (...args) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((done) => setTimeout(done, 20));
+      running -= 1;
+      return zip(...args);
+    };
+    return {
+      fetchImpl,
+      peak: () => peak,
+      ids: Array.from({ length: count }, (_, i) => 100 + i),
+    };
+  };
+
+  it('never runs more than the cap of downloads and lets the rest wait', async () => {
+    const env = await testEnv({ MAX_CONCURRENT_DOWNLOADS: '2' });
+    const misses = cacheMisses(7);
+    const results = await Promise.all(
+      misses.ids.map((id) =>
+        ensureArtifact(octokit, loc, { id }, env, {
+          fetchImpl: misses.fetchImpl,
+        }),
+      ),
+    );
+    expect(results).toHaveLength(7);
+    expect(misses.peak()).toBe(2);
+  });
+
+  it('keeps cache hits independent of the cap', async () => {
+    const env = await testEnv({ MAX_CONCURRENT_DOWNLOADS: '1' });
+    const misses = cacheMisses(1);
+    await ensureArtifact(octokit, loc, { id: 100 }, env, {
+      fetchImpl: misses.fetchImpl,
+    });
+    // a slow download holds the only slot; the cached artifact is still served
+    const slow = ensureArtifact(octokit, loc, { id: 101 }, env, {
+      fetchImpl: misses.fetchImpl,
+    });
+    const hit = await ensureArtifact(octokit, loc, { id: 100 }, env, {
+      fetchImpl: () => Promise.reject(new Error('must not download')),
+    });
+    expect(hit.size).toBeGreaterThan(0);
+    await slow;
+  });
+
+  it('answers busy once the queue is full when asked to reject', async () => {
+    const env = await testEnv({
+      MAX_CONCURRENT_DOWNLOADS: '1',
+      MAX_DOWNLOAD_QUEUE: '1',
+    });
+    const misses = cacheMisses(3);
+    const [a, b, c] = misses.ids as [number, number, number];
+    const first = ensureArtifact(octokit, loc, { id: a }, env, {
+      fetchImpl: misses.fetchImpl,
+    });
+    const second = ensureArtifact(octokit, loc, { id: b }, env, {
+      fetchImpl: misses.fetchImpl,
+      rejectWhenBusy: true,
+    });
+    const third = ensureArtifact(octokit, loc, { id: c }, env, {
+      fetchImpl: misses.fetchImpl,
+      rejectWhenBusy: true,
+    });
+    const error = await third.catch((e: unknown) => e);
+    expect(isBusyError(error)).toBe(true);
+    await Promise.all([first, second]);
   });
 });

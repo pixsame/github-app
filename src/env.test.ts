@@ -1,6 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import { decodePrivateKey, readEnv } from './env.js';
 
+describe('readEnv abuse protection knobs', () => {
+  it('has safe defaults: no forwarded header trusted', () => {
+    expect(readEnv({})).toMatchObject({
+      imageRateLimitPerMinute: 120,
+      trustProxyHeader: undefined,
+      maxConcurrentDownloads: 2,
+    });
+  });
+
+  it('reads and normalises them', () => {
+    expect(
+      readEnv({
+        IMAGE_RATE_LIMIT_PER_MINUTE: '0',
+        TRUST_PROXY_HEADER: ' CF-Connecting-IP ',
+        MAX_CONCURRENT_DOWNLOADS: '0',
+      }),
+    ).toMatchObject({
+      imageRateLimitPerMinute: 0,
+      trustProxyHeader: 'cf-connecting-ip',
+      maxConcurrentDownloads: 1,
+    });
+  });
+});
+
 describe('readEnv', () => {
   it('applies defaults', () => {
     const env = readEnv({});

@@ -182,6 +182,108 @@ export const PLACEHOLDER_PNG = Buffer.from(
   'base64',
 );
 
+/** Thrown by `resolve` when the server cannot take more download work right now; the handler answers 503. */
+export type BusyError = Error & { busy: true; retryAfterSeconds: number };
+
+export const createBusyError = (retryAfterSeconds: number): BusyError =>
+  Object.assign(new Error('server busy'), {
+    busy: true as const,
+    retryAfterSeconds,
+  });
+
+export const isBusyError = (error: unknown): error is BusyError =>
+  error instanceof Error && (error as Partial<BusyError>).busy === true;
+
+export type RateLimiter = {
+  /** Takes one token for `key`; `retryAfterSeconds` tells when the next one is there. */
+  take: (
+    key: string,
+  ) => { ok: true } | { ok: false; retryAfterSeconds: number };
+  /** Number of tracked clients (for tests and monitoring). */
+  size: () => number;
+};
+
+const CLEANUP_INTERVAL_MS = 60_000;
+const MAX_TRACKED_CLIENTS = 10_000;
+
+/**
+ * Token bucket per client key. Memory is bounded: buckets that have refilled
+ * completely carry no information and are dropped every minute, and above
+ * `maxKeys` the oldest-tracked clients are dropped first.
+ */
+export const createRateLimiter = ({
+  perMinute,
+  burst,
+  now = Date.now,
+  maxKeys = MAX_TRACKED_CLIENTS,
+}: {
+  perMinute: number;
+  burst: number;
+  now?: () => number;
+  maxKeys?: number;
+}): RateLimiter => {
+  const buckets = new Map<string, { tokens: number; updatedAt: number }>();
+  const perMs = perMinute / 60_000;
+  const refilled = (b: { tokens: number; updatedAt: number }, at: number) =>
+    Math.min(burst, b.tokens + (at - b.updatedAt) * perMs);
+  let lastCleanup = now();
+
+  const cleanup = (at: number) => {
+    lastCleanup = at;
+    for (const [key, b] of buckets) {
+      if (refilled(b, at) >= burst) buckets.delete(key);
+    }
+    for (const key of buckets.keys()) {
+      if (buckets.size < maxKeys) break;
+      buckets.delete(key);
+    }
+  };
+
+  return {
+    size: () => buckets.size,
+    take: (key) => {
+      const at = now();
+      if (at - lastCleanup >= CLEANUP_INTERVAL_MS || buckets.size >= maxKeys) {
+        cleanup(at);
+      }
+      const bucket = buckets.get(key);
+      const tokens = bucket ? refilled(bucket, at) : burst;
+      // re-insert so the Map keeps recently seen clients last
+      buckets.delete(key);
+      if (tokens < 1) {
+        buckets.set(key, { tokens, updatedAt: at });
+        return {
+          ok: false,
+          retryAfterSeconds: Math.max(
+            1,
+            Math.ceil((1 - tokens) / perMs / 1000),
+          ),
+        };
+      }
+      buckets.set(key, { tokens: tokens - 1, updatedAt: at });
+      return { ok: true };
+    },
+  };
+};
+
+/**
+ * The key a request is rate limited by: the socket address, unless a trusted
+ * proxy header is configured and present, then the last hop of that header
+ * (the one the nearest proxy appended; earlier hops are client controlled).
+ */
+export const clientKeyFor = (
+  req: Pick<IncomingMessage, 'headers' | 'socket'>,
+  trustProxyHeader?: string,
+): string => {
+  if (trustProxyHeader) {
+    const raw = req.headers[trustProxyHeader.toLowerCase()];
+    const value = Array.isArray(raw) ? raw.join(',') : raw;
+    const last = value?.split(',').at(-1)?.trim();
+    if (last) return last;
+  }
+  return req.socket.remoteAddress ?? 'unknown';
+};
+
 export type ImageResolver = (
   ref: ImageRef,
 ) => Promise<{ file: string } | { expired: true } | null>;
@@ -190,6 +292,8 @@ export type ImageHandlerDeps = {
   secret: string;
   resolve: ImageResolver;
   now?: () => number;
+  /** `perMinute` 0 (or no option) disables the limit. */
+  rateLimit?: { perMinute: number; burst: number; trustProxyHeader?: string };
 };
 
 const IMG_ROUTE = /^\/img\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\/?$/;
@@ -198,15 +302,40 @@ const IMG_ROUTE = /^\/img\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\/?$/;
  * Serves `GET /img/<token>`: the cached PNG for a valid, unexpired token.
  * Returns `false` for other URLs so Probot's own routes keep working.
  */
-export const createImageHandler =
-  ({ secret, resolve, now = Date.now }: ImageHandlerDeps) =>
-  async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
+export const createImageHandler = ({
+  secret,
+  resolve,
+  now = Date.now,
+  rateLimit,
+}: ImageHandlerDeps) => {
+  const limiter =
+    rateLimit && rateLimit.perMinute > 0
+      ? createRateLimiter({ ...rateLimit, now })
+      : undefined;
+  return async (
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<boolean> => {
     const url = req.url?.split('?')[0] ?? '';
     const match = url.match(IMG_ROUTE);
     if (!match) return false;
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { allow: 'GET, HEAD' }).end();
       return true;
+    }
+    if (limiter) {
+      const taken = limiter.take(
+        clientKeyFor(req, rateLimit?.trustProxyHeader),
+      );
+      if (!taken.ok) {
+        res
+          .writeHead(429, {
+            'content-type': 'text/plain',
+            'retry-after': String(taken.retryAfterSeconds),
+          })
+          .end('too many requests');
+        return true;
+      }
     }
     const ref = verifyImageToken(match[1] as string, secret, now());
     if (!ref) {
@@ -223,7 +352,19 @@ export const createImageHandler =
       'x-content-type-options': 'nosniff',
       'content-security-policy': "default-src 'none'; sandbox",
     };
-    const resolved = await resolve(ref);
+    let resolved;
+    try {
+      resolved = await resolve(ref);
+    } catch (error) {
+      if (!isBusyError(error)) throw error;
+      res
+        .writeHead(503, {
+          'content-type': 'text/plain',
+          'retry-after': String(error.retryAfterSeconds),
+        })
+        .end('busy, try again shortly');
+      return true;
+    }
     if (!resolved) {
       res.writeHead(404, { 'content-type': 'text/plain' }).end('not found');
       return true;
@@ -246,6 +387,7 @@ export const createImageHandler =
     });
     return true;
   };
+};
 
 /** `GET /healthz`: `ok`, plus the deployed commit when the build knows it, so a bug report can name the build. */
 export const createHealthHandler =
