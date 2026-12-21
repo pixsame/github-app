@@ -1,0 +1,173 @@
+{
+  "reportFormat": "visual-regression-manifest",
+  "specVersion": "1.0.0-beta.3",
+  "createdAt": "2026-12-21T23:36:00.399Z",
+  "updatedAt": "2026-12-21T23:36:00.533Z",
+  "projectDir": "test-results",
+  "host": {
+    "os": {
+      "name": "darwin",
+      "release": "27.2.0"
+    },
+    "arch": "arm64"
+  },
+  "ci": {
+    "provider": "github",
+    "repositoryName": "o/r",
+    "repositoryUrl": "https://github.com/o/r",
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "ref": "refs/pull/7/merge",
+    "branchName": "feat/x",
+    "pullRequest": {
+      "number": 7,
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "headRef": "feat/x"
+    },
+    "event": "pull_request",
+    "buildId": "555",
+    "buildName": "ci",
+    "buildUrl": "https://github.com/o/r/actions/runs/555/attempts/1",
+    "runAttempt": "1",
+    "job": "test",
+    "serverUrl": "https://github.com"
+  },
+  "tool": {
+    "name": "@pixsame/playwright-visual-regression-diff",
+    "version": "0.0.0-canary-20261221-ptsx561l",
+    "config": {}
+  },
+  "runner": {
+    "name": "playwright",
+    "version": "1.66.1",
+    "baseUrl": null,
+    "configFile": "../playwright.config.ts",
+    "extra": {
+      "playwright": {
+        "mode": "run",
+        "retries": 0,
+        "testDir": "../tests",
+        "outputDir": ".",
+        "workers": 2,
+        "parallelIndex": 0,
+        "workerIndex": 0
+      }
+    }
+  },
+  "target": {
+    "kind": "browser",
+    "os": {
+      "name": "darwin"
+    },
+    "arch": "arm64",
+    "browser": {
+      "name": "chromium",
+      "version": "161.0.8219.4",
+      "headless": true
+    },
+    "viewport": {
+      "width": 400,
+      "height": 300
+    }
+  },
+  "summary": {
+    "entries": 1,
+    "passed": 1,
+    "failed": 0,
+    "missingBaseline": 0,
+    "created": 0,
+    "updated": 0,
+    "approved": 0,
+    "needsHuman": 0
+  },
+  "entries": [
+    {
+      "name": "pages ok page_#0",
+      "test": {
+        "filePath": "../tests/home.spec.ts",
+        "titlePath": ["pages", "ok page"],
+        "retry": 0
+      },
+      "status": "passed",
+      "comparison": {
+        "diffRatio": 0,
+        "maxDiffRatio": 0.01,
+        "colorThreshold": 0.1,
+        "colorMetric": "yiq",
+        "engine": {
+          "name": "pixelmatch"
+        }
+      },
+      "images": {
+        "baseline": {
+          "path": "../tests/__image_snapshots__/pages ok page_#0.png",
+          "width": 400,
+          "height": 300
+        },
+        "actual": {
+          "path": null
+        },
+        "diff": {
+          "path": null
+        }
+      },
+      "baselineWritten": false,
+      "recordedAt": "2026-12-21T23:36:00.519Z",
+      "duration": 31,
+      "target": {
+        "kind": "browser",
+        "os": {
+          "name": "darwin"
+        },
+        "arch": "arm64",
+        "browser": {
+          "name": "chromium",
+          "version": "161.0.8219.4",
+          "headless": true
+        },
+        "viewport": {
+          "width": 400,
+          "height": 300
+        }
+      },
+      "extra": {
+        "pixsame": {
+          "options": {
+            "imagesPath": "{spec_path}/__image_snapshots__",
+            "createMissingImages": true,
+            "updateImages": false,
+            "forceDeviceScaleFactor": false,
+            "screenshotConfig": {}
+          }
+        },
+        "visualRegressionCompare": {
+          "diffPixels": 0,
+          "reason": {
+            "code": "identical",
+            "diffPixels": 0,
+            "diffRatio": 0,
+            "maxDiffRatio": 0.01,
+            "baselineSize": {
+              "width": 400,
+              "height": 300
+            },
+            "actualSize": {
+              "width": 400,
+              "height": 300
+            }
+          }
+        }
+      },
+      "renderer": {
+        "backend": "docker",
+        "browser": "chromium",
+        "browserVersion": "161.0.8219.4",
+        "rendererVersion": "1.66.1",
+        "imageDigest": "mcr.microsoft.com/playwright@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199"
+      },
+      "hashes": {
+        "baseline": "a8893a174d56cb3e19a2bb7ff10ee46ffc9d0f995fbedd2fc55fbebc22855b51"
+      },
+      "message": "Identical to the baseline."
+    }
+  ]
+}
