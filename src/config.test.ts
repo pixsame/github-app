@@ -34,6 +34,18 @@ describe('parseConfig', () => {
     });
   });
 
+  it('defaults snapshotDirs to no restriction and validates it', () => {
+    expect(DEFAULT_CONFIG.snapshotDirs).toEqual([]);
+    expect(
+      parseConfig({ snapshotDirs: ['cypress/e2e'] }).config.snapshotDirs,
+    ).toEqual(['cypress/e2e']);
+    for (const bad of [['../x'], ['a/./b'], ['a\\b'], [''], 'cypress']) {
+      expect(parseConfig({ snapshotDirs: bad }).error).toContain(
+        'snapshotDirs',
+      );
+    }
+  });
+
   it('rejects a schema version it does not know', () => {
     expect(parseConfig({ version: 2 }).error).toContain('version');
   });

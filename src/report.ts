@@ -7,24 +7,38 @@ import {
   type MergedEntry,
   type MergedRun,
 } from './manifest.js';
+import { unboundFields } from './approval-guard.js';
 import type { PrInfo } from './pr.js';
+import { codeText, mdText } from './text.js';
 
 export const MARKER_PREFIX = '<!-- pixsame-github-app:report';
 
-export type MarkerState = { runId: number; attempt: number; sha: string };
+/**
+ * `artifacts` are the ids of the workflow artifacts the report was made from.
+ * The API does not say which run attempt an artifact belongs to, so an
+ * approval only ever reads exactly these artifacts.
+ */
+export type MarkerState = {
+  runId: number;
+  attempt: number;
+  sha: string;
+  artifacts?: number[];
+};
 
-export const renderMarker = ({ runId, attempt, sha }: MarkerState) =>
-  `${MARKER_PREFIX} run=${runId} attempt=${attempt} sha=${sha} -->`;
+export const renderMarker = ({ runId, attempt, sha, artifacts }: MarkerState) =>
+  `${MARKER_PREFIX} run=${runId} attempt=${attempt} sha=${sha}${artifacts ? ` artifacts=${artifacts.join(',')}` : ''} -->`;
 
 export const parseMarker = (body: string): MarkerState | null => {
   const match = body.match(
-    /<!-- pixsame-github-app:report run=(\d+) attempt=(\d+) sha=([0-9a-f]{7,40}) -->/,
+    /<!-- pixsame-github-app:report run=(\d+) attempt=(\d+) sha=([0-9a-f]{7,40})(?: artifacts=(\d+(?:,\d+)*)?)? -->/,
   );
   if (!match) return null;
   return {
     runId: Number(match[1]),
     attempt: Number(match[2]),
     sha: match[3] as string,
+    artifacts:
+      match[4] === undefined ? undefined : match[4].split(',').map(Number),
   };
 };
 
@@ -38,12 +52,18 @@ export type ReportContext = {
   runId: number;
   attempt: number;
   headSha: string;
+  /** Ids of the artifacts the run was loaded from; recorded in the marker. */
+  artifactIds?: number[];
   pr: PrInfo;
   config: Config;
   /** Signed image links for an entry, `null` when images are off or missing. */
   images: (entry: MergedEntry) => ImageUrls | null;
+  /** Key hashes of entries that would create a baseline in a directory without screenshots; "approve all" leaves them out. */
+  unfamiliar?: ReadonlySet<string>;
   /** Entries approved from this report, by key hash. */
   approved?: Record<string, Approval>;
+  /** Extra remarks shown with the notes; must already be safe Markdown (use `code`/`mdText`). */
+  extraNotes?: string[];
   /** Config validation error, shown as a note. */
   configError?: string;
   /** Artifacts that matched but had already expired. */
@@ -81,9 +101,9 @@ const STATUS_ICON: Record<ManifestStatus, string> = {
 
 const percent = (ratio: number) => `${(ratio * 100).toFixed(2)}%`;
 
-const code = (value: string) => `\`${value.replace(/`/g, '')}\``;
+export const code = (value: string) => `\`${codeText(value)}\``;
 
-const escapeCell = (value: string) => value.replace(/\|/g, '\\|');
+export const escapeCell = (value: string) => value.replace(/\|/g, '\\|');
 
 /** Screenshot name, with the target appended when several targets share it. */
 export const displayName = (entry: MergedEntry, run: MergedRun) => {
@@ -93,6 +113,10 @@ export const displayName = (entry: MergedEntry, run: MergedRun) => {
     ? `${entry.entry.name} (${label})`
     : entry.entry.name;
 };
+
+/** The repository path an approval would overwrite, so a reviewer sees where the new baseline goes. */
+const baselineTarget = (entry: MergedEntry) =>
+  entry.repoPaths.baseline ? code(entry.repoPaths.baseline) : '–';
 
 const statusCell = (entry: MergedEntry, ctx: ReportContext) => {
   const approval = ctx.approved?.[entry.keyHash];
@@ -107,7 +131,7 @@ const testCell = (entry: MergedEntry) => {
   const { test } = entry.entry;
   const file = entryTestFile(entry);
   return test && file
-    ? `${code(file)}<br>${escapeCell(test.titlePath.join(' › '))}`
+    ? `${escapeCell(code(file))}<br>${mdText(test.titlePath.join(' › '), 300)}`
     : '–';
 };
 
@@ -145,23 +169,60 @@ const notes = (ctx: ReportContext) => {
   const lines: string[] = [];
   if (ctx.configError) {
     lines.push(
-      `Config \`.github/pixsame.yml\` is invalid, using defaults: ${ctx.configError}`,
+      `Config \`.github/pixsame.yml\` is invalid, using defaults: ${mdText(ctx.configError, 500)}`,
     );
   }
   for (const name of ctx.expiredArtifacts ?? []) {
     lines.push(`Artifact ${code(name)} has expired; it was ignored.`);
   }
-  for (const warning of ctx.run.warnings) lines.push(warning);
+  for (const note of ctx.extraNotes ?? []) lines.push(note);
+  for (const warning of ctx.run.warnings) lines.push(mdText(warning, 500));
   for (const entry of ctx.run.needsHuman) {
     if (entry.unapprovableReason) {
       lines.push(
-        `${code(displayName(entry, ctx.run))} cannot be approved from here: ${entry.unapprovableReason}.`,
+        `${code(displayName(entry, ctx.run))} cannot be approved from here: ${mdText(entry.unapprovableReason, 300)}.`,
       );
     } else if (entry.collidesWith.length > 0) {
       lines.push(
         `${code(displayName(entry, ctx.run))} shares its baseline file with another target; approve it on its own, not with "Approve all".`,
       );
+    } else if (
+      ctx.unfamiliar?.has(entry.keyHash) &&
+      !ctx.approved?.[entry.keyHash]
+    ) {
+      lines.push(
+        `${code(displayName(entry, ctx.run))} would create a new baseline at ${baselineTarget(entry)}, in a directory without any screenshots yet; "Approve all" leaves it out. Approve it by name or with its own button once the location looks right.`,
+      );
     }
+  }
+  const unapproved = ctx.run.needsHuman.filter(
+    (e) => !ctx.approved?.[e.keyHash] && !e.unapprovableReason,
+  );
+  const listed = (entries: MergedEntry[]) =>
+    `${entries
+      .slice(0, 5)
+      .map((e) => code(displayName(e, ctx.run)))
+      .join(
+        ', ',
+      )}${entries.length > 5 ? `, and ${entries.length - 5} more` : ''}`;
+  const unbound = new Map<string, MergedEntry[]>();
+  for (const e of unapproved) {
+    const missing = unboundFields(e).join('\u0000');
+    if (missing) unbound.set(missing, [...(unbound.get(missing) ?? []), e]);
+  }
+  for (const [missing, entries] of unbound) {
+    const fields = missing.split('\u0000');
+    lines.push(
+      fields[0] === 'ci'
+        ? `${listed(entries)}: the manifest has no \`ci\` block, so it is not bound to this run by the manifest; it is bound by the run check.`
+        : `${listed(entries)}: the manifest does not say ${fields.map((f) => `\`${f}\``).join(', ')}, so it is not bound to this run by the manifest in that respect; it is bound by the run check.`,
+    );
+  }
+  const withoutHash = unapproved.filter((e) => !e.entry.hashes?.actual);
+  if (withoutHash.length) {
+    lines.push(
+      `${listed(withoutHash)}: the manifest has no \`hashes.actual\`, so the image is not verified against a manifest hash (only checked to be a well-formed PNG).`,
+    );
   }
   if (ctx.pr.isFork) {
     lines.push(
@@ -186,7 +247,7 @@ const runner = (ctx: ReportContext) => {
   ]
     .filter(Boolean)
     .join(' ');
-  return bits ? ` · ${bits}` : '';
+  return bits ? ` · ${mdText(bits, 120)}` : '';
 };
 
 /** Body of the summary check run. */
@@ -198,10 +259,10 @@ export const renderCheckSummary = (
     .filter((e) => e.entry.status !== 'passed')
     .map(
       (e) =>
-        `| ${code(displayName(e, ctx.run))} | ${testCell(e)} | ${statusCell(e, ctx)} | ${percent(e.entry.comparison.diffRatio)} / ${maxRatio(e)} | ${escapeCell(entryTargetLabel(e) || '–')} |`,
+        `| ${escapeCell(code(displayName(e, ctx.run)))} | ${testCell(e)} | ${statusCell(e, ctx)} | ${percent(e.entry.comparison.diffRatio)} / ${maxRatio(e)} | ${mdText(entryTargetLabel(e) || '–', 120)} | ${escapeCell(baselineTarget(e))} |`,
     );
   const table = rows.length
-    ? `| screenshot | test | status | diff / threshold | target |\n| --- | --- | --- | --- | --- |\n${rows.join('\n')}`
+    ? `| screenshot | test | status | diff / threshold | target | baseline file |\n| --- | --- | --- | --- | --- | --- |\n${rows.join('\n')}`
     : 'Every comparison passed.';
   const summary = `[Run](${ctx.runUrl})${runner(ctx)} · commit ${ctx.headSha.slice(0, 7)}\n\n${table}\n${notes(ctx)}${footer(ctx)}`;
   const text = ctx.run.needsHuman.length
@@ -226,7 +287,10 @@ export const renderPerImageCheck = (
         .map((k) => `**${k}**\n\n![${k}](${urls[k as keyof ImageUrls]})`)
         .join('\n\n')
     : '';
-  const summary = `${testCell(entry).replace('<br>', ' › ')}\n\n${entry.entry.message}\n\n${images}`;
+  const location = ctx.unfamiliar?.has(entry.keyHash)
+    ? ' (new baseline in a directory without any screenshots yet; not part of "Approve all")'
+    : '';
+  const summary = `${testCell(entry).replace('<br>', ' › ')}\n\nbaseline file: ${baselineTarget(entry)}${location}\n\n${mdText(entry.entry.message ?? '', 1000)}\n\n${images}`;
   return { title, summary };
 };
 
@@ -245,6 +309,7 @@ export const renderComment = (ctx: ReportContext): string => {
     runId: ctx.runId,
     attempt: ctx.attempt,
     sha: ctx.headSha,
+    artifacts: ctx.artifactIds,
   });
   const lines: string[] = [
     marker,
@@ -262,7 +327,9 @@ export const renderComment = (ctx: ReportContext): string => {
     lines.push(
       `#### ${code(displayName(entry, ctx.run))} · ${statusCell(entry, ctx)}`,
       '',
-      `${testCell(entry).replace('<br>', ' › ')} · diff ${percent(entry.entry.comparison.diffRatio)}, threshold ${maxRatio(entry)}${entryTargetLabel(entry) ? ` · ${entryTargetLabel(entry)}` : ''}`,
+      `${testCell(entry).replace('<br>', ' › ')} · diff ${percent(entry.entry.comparison.diffRatio)}, threshold ${maxRatio(entry)}${entryTargetLabel(entry) ? ` · ${mdText(entryTargetLabel(entry), 120)}` : ''}`,
+      '',
+      `baseline file: ${baselineTarget(entry)}${ctx.unfamiliar?.has(entry.keyHash) ? ' ⚠️ new location, see the notes' : ''}`,
       '',
       thumbnails(entry, ctx.images(entry)),
       '',
@@ -274,7 +341,7 @@ export const renderComment = (ctx: ReportContext): string => {
       '',
       ...rest.map(
         (e) =>
-          `- ${code(displayName(e, ctx.run))} · ${statusCell(e, ctx)} · diff ${percent(e.entry.comparison.diffRatio)}`,
+          `- ${code(displayName(e, ctx.run))} · ${statusCell(e, ctx)} · diff ${percent(e.entry.comparison.diffRatio)} · ${baselineTarget(e)}`,
       ),
       '',
       '</details>',
@@ -299,7 +366,7 @@ export const renderComment = (ctx: ReportContext): string => {
   lines.push(notes(ctx));
   if (open.some((e) => !ctx.approved?.[e.keyHash]) && ctx.pr.canPush) {
     lines.push(
-      `Approve everything with \`/${commandHint(ctx)}\`, or pick some: \`/${commandHint(ctx)} \`${shown[0] ? displayName(shown[0], ctx.run) : 'name'}\`\`. The buttons on the "${ctx.config.checkName}" checks do the same.`,
+      `Approve everything with \`/${commandHint(ctx)}\`, or pick some: \`/${commandHint(ctx)}\` followed by names in backticks, e.g. ${code(shown[0] ? displayName(shown[0], ctx.run) : 'name')}. The buttons on the "${ctx.config.checkName}" checks do the same.`,
     );
   }
   lines.push(footer(ctx));

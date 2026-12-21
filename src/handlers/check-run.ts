@@ -1,13 +1,16 @@
 import type { Context } from 'probot';
 import { approve, type Selection } from '../approve.js';
 import { parseExternalId } from '../checks.js';
+import { findComment, parseAppId } from '../comment.js';
 import { loadConfig } from '../config.js';
 import type { Env } from '../env.js';
 import { canApprove } from '../permissions.js';
 import { prFromCheckRun } from '../pr.js';
 import { publishReport, runUrlFor } from '../publish.js';
-import type { Approval } from '../report.js';
+import { code, MARKER_PREFIX, parseMarker, type Approval } from '../report.js';
+import { mdText } from '../text.js';
 import { loadRun, readActualImage, type LoadRunDeps } from '../run.js';
+import { verifyRunForApproval } from '../run-binding.js';
 
 export const handleCheckRun = async (
   context: Context<'check_run.requested_action'>,
@@ -59,6 +62,7 @@ export const handleCheckRun = async (
   const publish = (
     loaded: Awaited<ReturnType<typeof loadRun>>,
     approved?: Record<string, Approval>,
+    extraNotes?: string[],
   ) =>
     publishReport({
       octokit,
@@ -71,13 +75,8 @@ export const handleCheckRun = async (
       pr,
       loaded,
       approved,
+      extraNotes,
     });
-
-  if (identifier === 'refresh') {
-    await publish(await loadRun(octokit, loc, config, env, deps));
-    return;
-  }
-  if (identifier !== 'approve' && identifier !== 'approve-all') return;
 
   const actor = payload.sender;
   if (!(await canApprove(octokit, owner, repo, actor))) {
@@ -85,6 +84,10 @@ export const handleCheckRun = async (
       'Approval refused',
       `@${actor.login} needs write access to this repository to approve baselines.`,
     );
+    return;
+  }
+  if (identifier === 'refresh') {
+    await publish(await loadRun(octokit, loc, config, env, deps));
     return;
   }
   if (!pr.canPush) {
@@ -95,7 +98,41 @@ export const handleCheckRun = async (
     return;
   }
 
-  const loaded = await loadRun(octokit, loc, config, env, deps);
+  // the API does not tell which attempt an artifact belongs to, so approve only
+  // the artifacts recorded in this attempt's report
+  const report = await findComment(
+    octokit,
+    { owner, repo },
+    pr.number,
+    MARKER_PREFIX,
+    parseAppId(env.appId),
+  );
+  const state = report ? parseMarker(report.body) : null;
+  if (
+    !state?.artifacts?.length ||
+    state.runId !== loc.runId ||
+    state.attempt !== loc.attempt ||
+    state.sha !== loc.headSha
+  ) {
+    await explain(
+      'Approval refused',
+      'The report on the pull request is not the one of this check (or does not list its artifacts). Use "Refresh report" or wait for the current run to report.',
+    );
+    return;
+  }
+  const unbound = await verifyRunForApproval(octokit, loc, pr);
+  if (unbound) {
+    await explain('Approval refused', `Nothing was committed: ${unbound}.`);
+    return;
+  }
+
+  const loaded = await loadRun(
+    octokit,
+    { ...loc, artifactIds: state.artifacts },
+    config,
+    env,
+    deps,
+  );
   if (loaded.kind !== 'loaded') {
     await explain(
       'Artifacts are gone',
@@ -123,13 +160,35 @@ export const handleCheckRun = async (
       repo,
       branch: pr.headRef,
       expectedHeadSha: payload.check_run.head_sha,
+      runId: loc.runId,
       selection,
       actor: { login: actor.login, id: actor.id },
       commitMessage: config.commitMessage,
       runUrl,
+      snapshotDirs: config.snapshotDirs,
     },
     { run: loaded.run, readActual: (entry) => readActualImage(loaded, entry) },
-  );
+  ).catch(async (error: unknown) => {
+    log.error({ err: error }, 'approval failed');
+    await octokit.rest.checks
+      .update({
+        owner,
+        repo,
+        check_run_id: checkRunId,
+        status: 'completed',
+        conclusion: 'failure',
+        output: {
+          title: 'Approval failed',
+          summary:
+            'The approval could not be completed and may not have been committed. Use "Refresh report" to see the current state, then try again.',
+        },
+      })
+      .catch((updateError: unknown) =>
+        log.error({ err: updateError }, 'could not mark the check as failed'),
+      );
+    return null;
+  });
+  if (!result) return;
 
   if (result.staleHead) {
     await publish(loaded);
@@ -152,15 +211,14 @@ export const handleCheckRun = async (
       approved[entry.keyHash] = { by: actor.login, sha: loc.headSha };
     }
   }
-  await publish(loaded, approved);
-  if (result.skipped.some((s) => s.reason !== 'already approved')) {
-    log.info(
-      {
-        skipped: result.skipped.map(
-          (s) => `${s.entry.entry.name}: ${s.reason}`,
-        ),
-      },
-      'some screenshots were not approved',
+  const problems = result.skipped
+    .filter((s) => s.reason !== 'already approved')
+    .map(
+      (s) =>
+        `${code(s.entry.entry.name)} was not approved: ${mdText(s.reason, 300)}`,
     );
+  await publish(loaded, approved, problems);
+  if (problems.length) {
+    log.info({ skipped: problems }, 'some screenshots were not approved');
   }
 };

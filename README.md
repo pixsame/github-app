@@ -3,7 +3,7 @@
 Pixsame is the umbrella name for the visual regression tooling, and this is its GitHub App. A small [Probot](https://probot.github.io/) app that turns the [run manifest](https://visual-regression.dev/manifest) (format `1.0.0-beta.3`) written by [`@pixsame/cypress-plugin-visual-regression-diff`](https://www.npmjs.com/package/@pixsame/cypress-plugin-visual-regression-diff) or [`@pixsame/playwright-visual-regression-diff`](https://www.npmjs.com/package/@pixsame/playwright-visual-regression-diff) into a pull request review flow. Both packages write the manifest through [`visual-regression-manifest`](https://www.npmjs.com/package/visual-regression-manifest). Releases that write it are not out yet: the `latest` tags of both packages predate it, and only their `canary` builds (which depend on `visual-regression-manifest` 1.0.0-beta.5) do.
 
 - when a workflow run finishes, it downloads the artifact with the manifest and the PNGs, and posts a **check run** (failure when any screenshot needs a look) plus **one comment** on the PR with old / diff / new thumbnails;
-- a reviewer approves a screenshot with the **Approve** button on its check run, all of them with **Approve all**, or by commenting `/pixsame approve` (optionally followed by names; `/approve-visuals` works too);
+- a reviewer approves a screenshot with the **Approve** button on its check run, all of them with **Approve all**, or by commenting `/pixsame approve` (optionally followed by names; `/approve-visuals` works too). A new baseline in a directory that holds no `.png` yet (and is not below `snapshotDirs`) is left out of "approve all" and a bare `/pixsame approve`; approve it by name or with its own button;
 - approving copies the run's `.actual.png` bytes over the baseline file and pushes **one commit** to the PR branch. Nothing is re-rendered; the image the reviewer saw is the image that lands in git.
 
 The app is runner-agnostic: it reads the manifest through [`visual-regression-manifest`](https://github.com/visual-regression/visual-regression/tree/main/packages/visual-regression-manifest) (pinned to `1.0.0-beta.5`, whose format version is `1.0.0-beta.3`) and knows nothing about Cypress or Playwright, so anything that writes that format works with it unchanged. Tools without a manifest of their own can get one from the package's converters (`fromPlaywrightReport` for Playwright's own `toHaveScreenshot` output, `fromImageTriples` for any tool that leaves baseline / actual / diff images behind): a small script in the workflow writes the manifest and uploads it with the artifact.
@@ -57,6 +57,7 @@ How the manifest maps onto what the app does:
    manifestGlob: '**/*visual-regression-manifest*.json' # picomatch, matched against paths inside the artifact zip
    projectRoot: '' # directory of the manifest file inside the repo, for manifests without projectDir (monorepos)
    commentCommand: approve-visuals # /approve-visuals [names…]; /pixsame approve [names…] and /regenerate-visuals are always accepted too
+   snapshotDirs: [] # optional allow-list of directories baselines may be written to, e.g. ['cypress/e2e']; empty = no restriction
    perImageChecks: 10 # check runs with an "Approve" button per failed screenshot, 0 disables
    images: true # false: text-only report, no screenshots are served by the app
    imageTtlDays: 14 # lifetime of image links (the server caps it)
@@ -82,21 +83,26 @@ Thumbnails are served by the app from the downloaded artifact through unguessabl
 
 ### Environment
 
-| variable                  | meaning                                                            |
-| ------------------------- | ------------------------------------------------------------------ |
-| `APP_ID`, `PRIVATE_KEY`   | GitHub App credentials (`PRIVATE_KEY` as PEM or base64 of the PEM) |
-| `WEBHOOK_SECRET`          | webhook secret configured on the app                               |
-| `IMAGE_URL_SECRET`        | signs image links, e.g. `openssl rand -hex 32`                     |
-| `PUBLIC_URL`              | public origin of this server, used in image links                  |
-| `PORT`, `HOST`            | listen address, default `3100` / `0.0.0.0`                         |
-| `CACHE_DIR`               | where extracted artifacts live; put it on a volume                 |
-| `CACHE_TTL_HOURS`         | how long extracted artifacts are kept, default 168                 |
-| `CACHE_MAX_BYTES`         | cache size cap, default 5 GiB (oldest artifacts go first)          |
-| `IMAGE_URL_TTL_HOURS`     | upper bound for image link lifetime, default 336                   |
-| `MAX_ARTIFACT_BYTES`      | per-run download budget, default 2 GiB                             |
-| `MAX_FILE_BYTES`          | largest file extracted from an artifact, default 50 MiB            |
-| `WEBHOOK_PROXY_URL`       | a [smee.io](https://smee.io) channel for local development         |
-| `LOG_LEVEL`, `LOG_FORMAT` | Probot logging, `info` / `json` in production                      |
+| variable                      | meaning                                                                                                                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_ID`, `PRIVATE_KEY`       | GitHub App credentials (`PRIVATE_KEY` as PEM or base64 of the PEM)                                                                                                                          |
+| `WEBHOOK_SECRET`              | webhook secret configured on the app                                                                                                                                                        |
+| `IMAGE_URL_SECRET`            | signs image links, e.g. `openssl rand -hex 32`                                                                                                                                              |
+| `PUBLIC_URL`                  | public origin of this server, used in image links                                                                                                                                           |
+| `PORT`, `HOST`                | listen address, default `3100` / `0.0.0.0`                                                                                                                                                  |
+| `CACHE_DIR`                   | where extracted artifacts live; put it on a volume                                                                                                                                          |
+| `CACHE_TTL_HOURS`             | how long extracted artifacts are kept, default 168, raised to `IMAGE_URL_TTL_HOURS` if lower (so 336 by default)                                                                            |
+| `CACHE_MAX_BYTES`             | cache size cap, default 5 GiB (oldest artifacts go first)                                                                                                                                   |
+| `IMAGE_URL_TTL_HOURS`         | upper bound for image link lifetime, default 336                                                                                                                                            |
+| `MAX_ARTIFACT_BYTES`          | per-run download budget, default 2 GiB                                                                                                                                                      |
+| `MAX_FILE_BYTES`              | largest file extracted from an artifact, default 50 MiB                                                                                                                                     |
+| `IMAGE_RATE_LIMIT_PER_MINUTE` | image requests per client and minute, default 120, `0` disables; over it: `429` with `Retry-After`                                                                                          |
+| `IMAGE_RATE_LIMIT_BURST`      | image requests a client may make at once, default 30                                                                                                                                        |
+| `TRUST_PROXY_HEADER`          | header holding the client address behind a proxy, e.g. `x-forwarded-for` or `cf-connecting-ip` (last hop is used); empty (default): the socket address, forwarded headers are never trusted |
+| `MAX_CONCURRENT_DOWNLOADS`    | artifact downloads and extractions at the same time, default 2; others wait (cache hits are not affected)                                                                                   |
+| `MAX_DOWNLOAD_QUEUE`          | image requests allowed to wait for a download slot, default 50; beyond it: `503` with `Retry-After`                                                                                         |
+| `WEBHOOK_PROXY_URL`           | a [smee.io](https://smee.io) channel for local development                                                                                                                                  |
+| `LOG_LEVEL`, `LOG_FORMAT`     | Probot logging, `info` / `json` in production                                                                                                                                               |
 
 ### Register the app
 

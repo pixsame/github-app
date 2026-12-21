@@ -10,6 +10,7 @@ import {
   mockArtifact,
   mockAuth,
   mockNoConfig,
+  mockRepoTree,
   pull,
   testEnv,
   workflowRunPayload,
@@ -47,6 +48,8 @@ describe('workflow_run.completed', () => {
     scope.get('/repos/o/r/pulls/7').reply(200, pull());
     mockNoConfig(scope);
     mockArtifact(scope);
+    // no screenshot in the snapshot directory yet: the new baseline is an unfamiliar location
+    mockRepoTree({ 'README.md': '100644' });
     checksBaseline(scope)
       .post('/repos/o/r/check-runs', (body) => {
         checks.push(body);
@@ -94,6 +97,7 @@ describe('workflow_run.completed', () => {
     );
     expect(body).toContain('https://vr.example.test/img/');
     expect(body).toContain('`home_#0`');
+    expect(body).toContain('without any screenshots yet');
   });
 
   it('posts a neutral check and no comment when no artifact matches', async () => {
@@ -140,6 +144,32 @@ describe('workflow_run.completed', () => {
         event: 'push',
         pull_requests: [],
         head_repository: null,
+      }),
+    );
+    expect(scope.isDone()).toBe(true);
+  });
+
+  it('posts no report for a closed or merged pull request', async () => {
+    const scope = nock(API);
+    mockAuth(scope);
+    // the run lists a pull request that has been closed meanwhile: no further lookup, no check, no comment
+    scope.get('/repos/o/r/pulls/7').reply(200, pull({ state: 'closed' }));
+    await receive(workflowRunPayload());
+    expect(scope.isDone()).toBe(true);
+    nock.cleanAll();
+
+    mockAuth(scope);
+    scope
+      .get(`/repos/o/r/commits/${HEAD_SHA}/pulls`)
+      .query(true)
+      .reply(200, [pull({ number: 8, state: 'closed' })])
+      .get('/repos/o/r/pulls')
+      .query(true)
+      .reply(200, []);
+    await receive(
+      workflowRunPayload({
+        pull_requests: [],
+        head_repository: { owner: { login: 'o' } },
       }),
     );
     expect(scope.isDone()).toBe(true);

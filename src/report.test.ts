@@ -120,6 +120,32 @@ describe('renderComment', () => {
     expect(conclusionFor(ctx)).toBe('success');
   });
 
+  it('shows the destination and a note for a new baseline in an unfamiliar location', () => {
+    const ctx = ctxFor([entry()]);
+    const flagged = must(ctx.run.entries[0]);
+    const withNote = { ...ctx, unfamiliar: new Set([flagged.keyHash]) };
+    const path = must(flagged.repoPaths.baseline);
+    for (const text of [
+      renderComment(withNote),
+      renderCheckSummary(withNote).summary,
+    ]) {
+      expect(text).toContain(`\`${path}\``);
+      expect(text).toContain('without any screenshots yet');
+    }
+    expect(renderPerImageCheck(flagged, withNote).summary).toContain(
+      'not part of "Approve all"',
+    );
+    expect(renderComment(ctx)).not.toContain('without any screenshots yet');
+    // once approved the note goes away
+    const approved = {
+      ...withNote,
+      approved: { [flagged.keyHash]: { by: 'alice', sha: HEAD_SHA } },
+    };
+    expect(renderComment(approved)).not.toContain(
+      'without any screenshots yet',
+    );
+  });
+
   it('explains unapprovable and colliding entries', () => {
     const linux = entry();
     const mac = entry({
@@ -190,5 +216,121 @@ describe('truncate', () => {
     expect(cut.startsWith(marker)).toBe(true);
     expect(cut).toContain('report truncated');
     expect(truncate('short', 100, marker)).toBe('short');
+  });
+});
+
+describe('marker artifacts', () => {
+  it('round-trips the artifact ids and stays compatible with old markers', () => {
+    const marker = renderMarker({
+      runId: 555,
+      attempt: 2,
+      sha: HEAD_SHA,
+      artifacts: [9, 10],
+    });
+    expect(parseMarker(marker)).toEqual({
+      runId: 555,
+      attempt: 2,
+      sha: HEAD_SHA,
+      artifacts: [9, 10],
+    });
+    const old = `<!-- pixsame-github-app:report run=555 attempt=1 sha=${HEAD_SHA} -->`;
+    expect(parseMarker(old)?.artifacts).toBeUndefined();
+  });
+});
+
+describe('manifest-controlled text', () => {
+  const hostile = entry({
+    name: 'x`\n## fake\n`',
+    message: 'line1\n<!-- hide\n@octocat [a](http://evil)',
+    test: {
+      filePath: 'a|b.cy.ts',
+      titlePath: ['<!--', 'a\n- [ ] fake', '@team'],
+      retry: 0,
+    },
+  });
+  const run = mergeManifests([
+    {
+      artifactId: 9,
+      artifactName: 'test',
+      zipPath: 'm.json',
+      manifest: manifest([hostile], {
+        runner: { name: 'cy\n<script>', version: '1' },
+        target: { browser: { name: '@evil', version: '1' } },
+      }),
+    },
+  ]);
+  const ctx = ctxFor([hostile], { run, extraNotes: undefined });
+
+  it('keeps every rendered value on one line and inert', () => {
+    const outputs = [
+      renderComment(ctx),
+      renderCheckSummary(ctx).summary,
+      renderPerImageCheck(must(run.entries[0]), ctx).summary,
+    ];
+    for (const out of outputs) {
+      expect(out).not.toContain('\n## fake');
+      expect(out).not.toContain('\n- [ ] fake');
+      expect(out).not.toMatch(/<!-- hide/);
+      expect(out).not.toContain('<script>');
+      expect(out).not.toContain('[a](http://evil)');
+      expect(out).not.toMatch(/@(octocat|team|evil)/);
+      // the only html comment is the marker (comment) and none elsewhere
+      expect(out.match(/<!--/g)?.length ?? 0).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
+describe('extra notes', () => {
+  it('shows skip reasons in the check summary and the comment', () => {
+    const ctx = ctxFor([entry()], {
+      extraNotes: ['`home_#0` was not approved: the image is not a PNG file'],
+    });
+    expect(renderCheckSummary(ctx).summary).toContain(
+      '- `home_#0` was not approved: the image is not a PNG file',
+    );
+    expect(renderComment(ctx)).toContain('was not approved');
+  });
+});
+
+describe('baseline target and binding notes', () => {
+  it('shows the destination baseline path next to each entry that needs approval', () => {
+    const ctx = ctxFor([entry()]);
+    const path = 'cypress/e2e/__image_snapshots__/home_#0.png';
+    expect(renderComment(ctx)).toContain(`baseline file: \`${path}\``);
+    expect(renderCheckSummary(ctx).summary).toContain(`\`${path}\``);
+    expect(
+      renderPerImageCheck(must(ctx.run.entries[0]), ctx).summary,
+    ).toContain(`baseline file: \`${path}\``);
+  });
+
+  it('says when a manifest has no ci block or no actual hash', () => {
+    const plain = ctxFor([entry()]);
+    const summary = renderCheckSummary(plain).summary;
+    expect(summary).toContain('no `hashes.actual`');
+    expect(summary).not.toMatch(/security/i);
+  });
+
+  it('stays quiet when the manifest carries both', () => {
+    const bound = ctxFor([
+      entry({ hashes: { actual: 'a'.repeat(64) } } as never),
+    ]);
+    const summary = renderCheckSummary(bound).summary;
+    expect(summary).not.toContain('no `ci` block');
+    expect(summary).not.toContain('no `hashes.actual`');
+  });
+
+  it('notes a manifest without a ci block', () => {
+    const run = mergeManifests([
+      {
+        artifactId: 9,
+        artifactName: 'test',
+        zipPath: 'm.json',
+        manifest: manifest([entry()], { ci: null }),
+      },
+    ]);
+    const summary = renderCheckSummary(ctxFor([entry()], { run })).summary;
+    expect(summary).toContain('no `ci` block');
+    expect(summary).toContain('not bound to this run by the manifest');
+    expect(summary).toContain('bound by the run check');
   });
 });

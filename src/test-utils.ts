@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import {
   getManifestFileName,
   MANIFEST_SPEC_VERSION,
@@ -61,12 +62,32 @@ export const createTestProbot = async (app: ApplicationFunction) => {
   return probot;
 };
 
-/** A PNG-looking buffer; the app never decodes pixels, only bytes and sizes matter. */
-export const png = (label: string) =>
-  Buffer.concat([
+const pngChunk = (type: string, data: Buffer): Buffer => {
+  const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  body.copy(out, 4);
+  out.writeUInt32BE(crc32(body), 8 + data.length);
+  return out;
+};
+
+/**
+ * A structurally valid PNG (signature, IHDR, a text chunk carrying `label`,
+ * IEND) without real pixel data; the app only reads headers and sizes.
+ */
+export const png = (label: string, width = 10, height = 10) => {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
     Buffer.from('89504e470d0a1a0a', 'hex'),
-    Buffer.from(label, 'utf8'),
+    pngChunk('IHDR', ihdr),
+    pngChunk('tEXt', Buffer.from(`label\0${label}`, 'utf8')),
+    pngChunk('IEND', Buffer.alloc(0)),
   ]);
+};
 
 export const zipOf = (files: Record<string, Buffer | string>): Buffer =>
   Buffer.from(
@@ -285,3 +306,105 @@ export const issueCommentPayload = (
   sender: { login: 'alice', id: 1, type: 'User' },
   ...overrides,
 });
+
+/** The workflow run as the API returns it, bound to the default PR (`o/r`, branch `feat/x`). */
+export const workflowRunData = (overrides: Record<string, unknown> = {}) => ({
+  id: 555,
+  run_attempt: 1,
+  status: 'completed',
+  head_sha: HEAD_SHA,
+  head_branch: 'feat/x',
+  event: 'pull_request',
+  repository: { full_name: 'o/r' },
+  head_repository: { full_name: 'o/r' },
+  ...overrides,
+});
+
+export const mockWorkflowRun = (
+  scope: nock.Scope,
+  overrides: Record<string, unknown> = {},
+) =>
+  scope
+    .get('/repos/o/r/actions/runs/555')
+    .reply(200, workflowRunData(overrides));
+
+/** A comment written by the app itself, which is the only kind the report is read from. */
+export const appComment = (id: number, body: string) => ({
+  id,
+  body,
+  user: { login: 'pixsame[bot]', type: 'Bot' },
+  performed_via_github_app: { id: 123 },
+});
+
+export type RepoFile = string | { mode: string; sha?: string };
+
+/**
+ * Mocks `git.getCommit` and `git.getTree` for one commit of o/r from a flat
+ * list of files, the way GitHub's tree API reports them: directories are
+ * `040000` trees, regular files `100644`/`100755` blobs, a symlink (to a file
+ * or to a directory) a `120000` blob and a submodule a `160000` commit. The
+ * value of a path is its mode or `{ mode, sha }`. `requests` lists the tree
+ * and commit lookups made, to assert the number of calls.
+ */
+export const mockRepoTree = (
+  files: Record<string, RepoFile>,
+  { commit = HEAD_SHA, rootSha = 'tree-0' } = {},
+) => {
+  type Item = { path: string; mode: string; type: string; sha: string };
+  const trees = new Map<string, Item[]>([['', []]]);
+  const treeSha = (dir: string) =>
+    dir ? `tree-${dir.replaceAll('/', '~')}` : rootSha;
+  const typeOf = (mode: string) =>
+    mode === '040000' ? 'tree' : mode === '160000' ? 'commit' : 'blob';
+  const ensureDir = (dir: string): void => {
+    if (trees.has(dir)) return;
+    trees.set(dir, []);
+    const cut = dir.lastIndexOf('/');
+    const parent = cut < 0 ? '' : dir.slice(0, cut);
+    ensureDir(parent);
+    trees.get(parent)?.push({
+      path: dir.slice(cut + 1),
+      mode: '040000',
+      type: 'tree',
+      sha: treeSha(dir),
+    });
+  };
+  for (const [path, spec] of Object.entries(files)) {
+    const { mode, sha } = typeof spec === 'string' ? { mode: spec } : spec;
+    const cut = path.lastIndexOf('/');
+    const dir = cut < 0 ? '' : path.slice(0, cut);
+    ensureDir(dir);
+    if (mode === '040000') {
+      ensureDir(path);
+    } else {
+      trees.get(dir)?.push({
+        path: path.slice(cut + 1),
+        mode,
+        type: typeOf(mode),
+        sha: sha ?? `blob-${path.replaceAll('/', '~')}`,
+      });
+    }
+  }
+  const bySha = new Map(
+    [...trees].map(([dir, tree]) => [treeSha(dir), tree] as const),
+  );
+  const requests: string[] = [];
+  nock(API)
+    .persist()
+    .get(`/repos/o/r/git/commits/${commit}`)
+    .reply(() => {
+      requests.push('commit');
+      return [200, { tree: { sha: rootSha } }];
+    })
+    .get(/^\/repos\/o\/r\/git\/trees\/[^/?]+/)
+    .query(true)
+    .reply((uri) => {
+      const sha = decodeURIComponent(uri.split('?')[0]?.split('/').pop() ?? '');
+      requests.push(sha);
+      const tree = bySha.get(sha);
+      return tree
+        ? [200, { sha, tree, truncated: false }]
+        : [404, { message: 'Not Found' }];
+    });
+  return { requests };
+};

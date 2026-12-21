@@ -1,8 +1,10 @@
 import { Probot, Server } from 'probot';
+import { assertSafeEnv } from './env-guard.js';
 import { readEnv } from './env.js';
 import { sweepCache } from './images.js';
 import { createApp } from './index.js';
 
+assertSafeEnv();
 const env = readEnv();
 
 const server = new Server({

@@ -1,5 +1,6 @@
 import type { ApplicationFunction } from 'probot';
 import type { FetchLike } from './artifacts.js';
+import { assertSafeEnv } from './env-guard.js';
 import { readEnv, type Env } from './env.js';
 import { handleCheckRun } from './handlers/check-run.js';
 import { handleIssueComment } from './handlers/issue-comment.js';
@@ -33,10 +34,17 @@ export const createApp =
     options.addHandler?.(
       createImageHandler({
         secret: env.imageUrlSecret,
+        rateLimit: {
+          perMinute: env.imageRateLimitPerMinute,
+          burst: env.imageRateLimitBurst,
+          trustProxyHeader: env.trustProxyHeader,
+        },
         resolve: async (ref) =>
           resolveImage(await app.auth(ref.i), ref, env, deps),
       }),
     );
   };
+
+assertSafeEnv();
 
 export default createApp({ env: readEnv() });

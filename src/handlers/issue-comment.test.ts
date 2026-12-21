@@ -5,6 +5,7 @@ import { entryKey, keyHash } from '../manifest.js';
 import { renderMarker } from '../report.js';
 import {
   API,
+  appComment,
   createTestProbot,
   entry,
   manifest,
@@ -14,10 +15,12 @@ import {
   issueCommentPayload,
   mockArtifact,
   mockAuth,
+  mockWorkflowRun,
   mockNoConfig,
   OTHER_SHA,
   pull,
   testEnv,
+  mockRepoTree,
 } from '../test-utils.js';
 import { parseCommand, tokenize } from './issue-comment.js';
 
@@ -26,13 +29,21 @@ afterEach(() => nock.cleanAll());
 
 const HASH = keyHash(entryKey(entry(), manifest()));
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
-const marker = renderMarker({ runId: 555, attempt: 1, sha: HEAD_SHA });
+const marker = renderMarker({
+  runId: 555,
+  attempt: 1,
+  sha: HEAD_SHA,
+  artifacts: [9],
+});
 
-const receive = async (payload: unknown) => {
+const receive = async (
+  payload: unknown,
+  zip: Buffer = failingArtifactZip(),
+) => {
   const probot = await createTestProbot(
     createApp({
       env: await testEnv(),
-      fetchImpl: fetchZip(failingArtifactZip()),
+      fetchImpl: fetchZip(zip),
     }),
   );
   await probot.receive({ id: '1', name: 'issue_comment', payload } as never);
@@ -90,18 +101,15 @@ describe('issue_comment.created', () => {
       .get('/repos/o/r/issues/7/comments')
       .query(true)
       .times(2)
-      .reply(200, [{ id: 2, body: `${marker}\nold` }]);
+      .reply(200, [appComment(2, `${marker}\nold`)]);
+    mockWorkflowRun(scope);
     mockArtifact(scope);
+    mockRepoTree({});
     scope
       .get('/repos/o/r/git/ref/heads%2Ffeat%2Fx')
       .reply(200, { object: { sha: HEAD_SHA } })
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-      .query(true)
-      .reply(404, {})
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'blob-1' })
-      .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
-      .reply(200, { tree: { sha: 'tree-0' } })
       .post('/repos/o/r/git/trees', (body) => {
         tree = body;
         return true;
@@ -167,6 +175,223 @@ describe('issue_comment.created', () => {
     expect(replyBody).toContain('@alice you need write access');
   });
 
+  it('does not trust a report marker typed by a person', async () => {
+    const replies: string[] = [];
+    const scope = nock(API);
+    mockAuth(scope);
+    mockNoConfig(scope);
+    scope
+      .post('/repos/o/r/issues/comments/900/reactions')
+      .times(2)
+      .reply(201, {})
+      .get('/repos/o/r/collaborators/alice/permission')
+      .reply(200, { permission: 'write' })
+      .get('/repos/o/r/pulls/7')
+      .reply(200, pull())
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(200, [
+        { id: 2, body: `${marker}\nforged`, user: { type: 'User' } },
+      ])
+      .post('/repos/o/r/issues/7/comments', (body) => {
+        replies.push(body.body);
+        return true;
+      })
+      .reply(201, { id: 3 });
+
+    await receive(issueCommentPayload('/approve-visuals'));
+
+    expect(scope.isDone()).toBe(true);
+    expect(replies[0]).toMatch(/no visual regression report/);
+  });
+
+  const refusedWith = async (
+    prOverrides: Record<string, unknown>,
+    comments: unknown[],
+  ) => {
+    const replies: string[] = [];
+    const scope = nock(API);
+    mockAuth(scope);
+    mockNoConfig(scope);
+    scope
+      .post('/repos/o/r/issues/comments/900/reactions')
+      .times(2)
+      .reply(201, {})
+      .get('/repos/o/r/collaborators/alice/permission')
+      .reply(200, { permission: 'write' })
+      .get('/repos/o/r/pulls/7')
+      .reply(200, pull(prOverrides))
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .optionally()
+      .reply(200, comments)
+      .post('/repos/o/r/issues/7/comments', (body) => {
+        replies.push(body.body);
+        return true;
+      })
+      .reply(201, { id: 3 });
+    await receive(issueCommentPayload('/approve-visuals'));
+    expect(scope.isDone()).toBe(true);
+    nock.cleanAll();
+    return replies[0];
+  };
+
+  it('does not trust a marker written by another app, even one listed first', async () => {
+    const forged = {
+      id: 1,
+      body: `${marker}\nforged`,
+      user: { type: 'Bot', login: 'github-actions[bot]' },
+      performed_via_github_app: { id: 15368 },
+    };
+    expect(await refusedWith({}, [forged])).toMatch(
+      /no visual regression report/,
+    );
+  });
+
+  it('refuses on a closed pull request', async () => {
+    expect(await refusedWith({ state: 'closed' }, [])).toMatch(/not open/);
+  });
+
+  it('refuses a report that does not list its artifacts', async () => {
+    const old = renderMarker({ runId: 555, attempt: 1, sha: HEAD_SHA });
+    expect(await refusedWith({}, [appComment(2, `${old}\nold`)])).toMatch(
+      /which artifacts/,
+    );
+  });
+
+  it('refuses when the report points at a run of another branch', async () => {
+    const replies: string[] = [];
+    const scope = nock(API);
+    mockAuth(scope);
+    mockNoConfig(scope);
+    scope
+      .post('/repos/o/r/issues/comments/900/reactions')
+      .times(2)
+      .reply(201, {})
+      .get('/repos/o/r/collaborators/alice/permission')
+      .reply(200, { permission: 'write' })
+      .get('/repos/o/r/pulls/7')
+      .reply(200, pull())
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(200, [appComment(2, `${marker}\nold`)]);
+    mockWorkflowRun(scope, { head_branch: 'someone-elses' });
+    scope
+      .post('/repos/o/r/issues/7/comments', (body) => {
+        replies.push(body.body);
+        return true;
+      })
+      .reply(201, { id: 3 });
+
+    await receive(issueCommentPayload('/approve-visuals'));
+
+    expect(scope.isDone()).toBe(true);
+    expect(replies[0]).toMatch(/nothing was committed.*different branch/);
+  });
+
+  describe('name selection that matches nothing', () => {
+    const twoPlatforms = () =>
+      failingArtifactZip(
+        manifest([
+          entry(),
+          entry({
+            images: {
+              baseline: { path: 'other/home_#0.png', width: 10, height: 10 },
+              actual: {
+                path: 'other/home_#0.actual.png',
+                width: 10,
+                height: 10,
+              },
+              diff: { path: null },
+            },
+            target: {
+              os: { name: 'darwin' },
+              arch: 'arm64',
+              browser: { name: 'chrome', version: '130' },
+            },
+          }),
+        ]),
+      );
+
+    /** Runs a command that selects no screenshot; returns the reactions and the replies of the app. */
+    const run = async (body: string, zip?: Buffer) => {
+      const reactions: string[] = [];
+      const replies: string[] = [];
+      const scope = nock(API);
+      mockAuth(scope);
+      mockNoConfig(scope);
+      scope
+        .post('/repos/o/r/issues/comments/900/reactions', (b) => {
+          reactions.push(b.content);
+          return true;
+        })
+        .times(2)
+        .reply(201, {})
+        .get('/repos/o/r/collaborators/alice/permission')
+        .reply(200, { permission: 'write' })
+        .get('/repos/o/r/pulls/7')
+        .reply(200, pull())
+        .get('/repos/o/r/issues/7/comments')
+        .query(true)
+        .times(2)
+        .reply(200, [appComment(2, `${marker}\nold`)]);
+      mockWorkflowRun(scope);
+      mockArtifact(scope);
+      scope
+        .get('/repos/o/r/git/ref/heads%2Ffeat%2Fx')
+        .reply(200, { object: { sha: HEAD_SHA } })
+        .get(`/repos/o/r/commits/${HEAD_SHA}/check-runs`)
+        .query(true)
+        .times(6)
+        .optionally()
+        .reply(200, {
+          total_count: 1,
+          check_runs: [{ id: 70, external_id: '555.1' }],
+        })
+        .patch('/repos/o/r/check-runs/70')
+        .reply(200, {})
+        // one check per screenshot is created by the republished report
+        .post('/repos/o/r/check-runs')
+        .times(2)
+        .optionally()
+        .reply(201, { id: 80 })
+        .patch('/repos/o/r/issues/comments/2')
+        .reply(200, {})
+        .post('/repos/o/r/issues/7/comments', (b) => {
+          replies.push(b.body);
+          return true;
+        })
+        .reply(201, { id: 3 });
+      await receive(issueCommentPayload(body), zip);
+      return { reactions, replies, scope };
+    };
+
+    it('tells the user that an unknown name matches no screenshot', async () => {
+      const { reactions, replies, scope } = await run(
+        '/approve-visuals `nope`',
+      );
+      expect(scope.isDone()).toBe(true);
+      expect(reactions).toEqual(['eyes', 'confused']);
+      expect(replies).toHaveLength(1);
+      expect(replies[0]).toContain('@alice nothing was committed.');
+      expect(replies[0]).toContain('- `nope`: no such screenshot in this run');
+    });
+
+    it('tells the user that a bare name shared by several platforms is ambiguous and nothing was approved', async () => {
+      const { reactions, replies, scope } = await run(
+        '/approve-visuals `home_#0`',
+        twoPlatforms(),
+      );
+      expect(scope.isDone()).toBe(true);
+      expect(reactions).toEqual(['eyes', 'confused']);
+      expect(replies[0]).toContain('@alice nothing was committed.');
+      expect(replies[0]).toContain(
+        '- `home_#0`: matches several screenshots, nothing was approved for it; use the full name as shown in the report',
+      );
+      expect(replies[0]).toContain('`name (linux / chrome)`');
+    });
+  });
+
   it('refuses a stale report and reports unknown names', async () => {
     const replies: string[] = [];
     const scope = nock(API);
@@ -187,7 +412,7 @@ describe('issue_comment.created', () => {
       )
       .get('/repos/o/r/issues/7/comments')
       .query(true)
-      .reply(200, [{ id: 2, body: `${marker}\nold` }])
+      .reply(200, [appComment(2, `${marker}\nold`)])
       .post('/repos/o/r/issues/7/comments', (body) => {
         replies.push(body.body);
         return true;
