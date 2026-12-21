@@ -94,8 +94,8 @@ export const handleIssueComment = async (
     return;
   }
   const pr = await prFromIssueComment(octokit, payload);
-  if (!pr) return;
-  if (!pr.isOpen) {
+  if (!pr) {
+    // `prFromIssueComment` only returns open pull requests
     await refuse(
       'this pull request is not open, so there is nothing to approve.',
     );

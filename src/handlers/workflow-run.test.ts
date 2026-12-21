@@ -145,6 +145,32 @@ describe('workflow_run.completed', () => {
     expect(scope.isDone()).toBe(true);
   });
 
+  it('posts no report for a closed or merged pull request', async () => {
+    const scope = nock(API);
+    mockAuth(scope);
+    // the run lists a pull request that has been closed meanwhile: no further lookup, no check, no comment
+    scope.get('/repos/o/r/pulls/7').reply(200, pull({ state: 'closed' }));
+    await receive(workflowRunPayload());
+    expect(scope.isDone()).toBe(true);
+    nock.cleanAll();
+
+    mockAuth(scope);
+    scope
+      .get(`/repos/o/r/commits/${HEAD_SHA}/pulls`)
+      .query(true)
+      .reply(200, [pull({ number: 8, state: 'closed' })])
+      .get('/repos/o/r/pulls')
+      .query(true)
+      .reply(200, []);
+    await receive(
+      workflowRunPayload({
+        pull_requests: [],
+        head_repository: { owner: { login: 'o' } },
+      }),
+    );
+    expect(scope.isDone()).toBe(true);
+  });
+
   it('honours a repo config that turns images off and renames the command', async () => {
     let comment: Record<string, unknown> | undefined;
     const scope = nock(API);

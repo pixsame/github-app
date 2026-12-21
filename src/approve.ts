@@ -130,32 +130,6 @@ const isUnprocessable = (error: unknown) =>
   error !== null &&
   (error as { status?: number }).status === 422;
 
-const isNotFound = (error: unknown) =>
-  typeof error === 'object' &&
-  error !== null &&
-  (error as { status?: number }).status === 404;
-
-/** Blob sha of `path` at `ref`, or `null` when the file does not exist there. */
-export const existingBlobSha = async (
-  octokit: ProbotOctokit,
-  { owner, repo }: RepoRef,
-  ref: string,
-  path: string,
-): Promise<string | null> => {
-  try {
-    const { data } = await octokit.rest.repos.getContent({
-      owner,
-      repo,
-      path,
-      ref,
-    });
-    return !Array.isArray(data) && data.type === 'file' ? data.sha : null;
-  } catch (error) {
-    if (isNotFound(error)) return null;
-    throw error;
-  }
-};
-
 /**
  * Copies the selected `.actual.png` files over their baselines in one commit
  * on the PR branch (Git Data API: blobs → tree → commit → ref). Files whose

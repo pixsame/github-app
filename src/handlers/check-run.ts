@@ -90,13 +90,6 @@ export const handleCheckRun = async (
     await publish(await loadRun(octokit, loc, config, env, deps));
     return;
   }
-  if (!pr.isOpen) {
-    await explain(
-      'Pull request is closed',
-      'Baselines can only be approved on an open pull request.',
-    );
-    return;
-  }
   if (!pr.canPush) {
     await explain(
       'Cannot push to a fork',

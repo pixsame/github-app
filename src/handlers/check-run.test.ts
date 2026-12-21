@@ -370,15 +370,13 @@ describe('check_run.requested_action', () => {
     }
   });
 
-  it('refuses to approve on a closed pull request', async () => {
+  it('refuses to approve or refresh on a closed pull request', async () => {
     let output: Record<string, unknown> | undefined;
     const scope = nock(API);
     mockAuth(scope);
-    scope.get('/repos/o/r/pulls/7').reply(200, pull({ state: 'closed' }));
-    mockNoConfig(scope);
     scope
-      .get('/repos/o/r/collaborators/alice/permission')
-      .reply(200, { permission: 'write' })
+      .get('/repos/o/r/pulls/7')
+      .reply(200, pull({ state: 'closed' }))
       .patch('/repos/o/r/check-runs/77', (b) => {
         output = b.output;
         return true;
@@ -388,7 +386,7 @@ describe('check_run.requested_action', () => {
     await receive(checkRunPayload(`555.1.${HASH}`, 'approve'));
 
     expect(scope.isDone()).toBe(true);
-    expect(output).toMatchObject({ title: 'Pull request is closed' });
+    expect(output).toMatchObject({ title: 'No pull request' });
   });
 
   it('only loads the artifacts recorded in the report', async () => {
