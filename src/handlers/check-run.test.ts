@@ -341,6 +341,7 @@ describe('check_run.requested_action', () => {
       },
       { body: `${renderMarker({ runId: 555, attempt: 1, sha: HEAD_SHA })}\nx` },
       { body: 'no marker at all' },
+      // after `gh run rerun --failed` the run is at attempt 2 and still lists its attempt-1 artifact
       { run: { run_attempt: 2 } },
       { run: { status: 'in_progress' } },
     ];

@@ -75,6 +75,55 @@ describe('loadRun', () => {
     expect(second.kind).toBe('loaded');
   });
 
+  it('keeps to the recorded artifacts when the listing spans run attempts', async () => {
+    // measured against real GitHub: after `gh run rerun --failed` the run
+    // (run_attempt 2) still lists its attempt-1 artifact next to the new one,
+    // and an artifact only names its run, not the attempt
+    const workflowRun = {
+      id: 555,
+      repository_id: 1,
+      head_repository_id: 1,
+      head_branch: 'feat/x',
+      head_sha: HEAD_SHA,
+    };
+    const listing = {
+      total_count: 2,
+      artifacts: [
+        { ...artifactListing().artifacts[0], id: 9, workflow_run: workflowRun },
+        {
+          ...artifactListing().artifacts[0],
+          id: 10,
+          name: 'test-retry',
+          workflow_run: workflowRun,
+        },
+      ],
+    };
+    const env = await testEnv();
+    const downloaded: string[] = [];
+    nock(API)
+      .get('/repos/o/r/actions/runs/555/artifacts')
+      .query(true)
+      .reply(200, listing)
+      .get('/repos/o/r/actions/artifacts/9/zip')
+      .reply(302, '', { location: 'https://blob.example.test/9.zip' });
+    const loaded = await loadRun(
+      octokit,
+      { ...loc, artifactIds: [9] },
+      DEFAULT_CONFIG,
+      env,
+      {
+        fetchImpl: (url) => {
+          downloaded.push(String(url));
+          return fetchZip(failingArtifactZip())(url);
+        },
+      },
+    );
+    expect(loaded.kind).toBe('loaded');
+    if (loaded.kind !== 'loaded') return;
+    expect(loaded.artifacts.map((a) => a.artifact.id)).toEqual([9]);
+    expect(downloaded).toEqual(['https://blob.example.test/9.zip']);
+  });
+
   it('reports missing artifacts, missing manifests and unreadable manifests', async () => {
     const env = await testEnv();
     nock(API)
