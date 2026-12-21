@@ -9,6 +9,7 @@ import {
   upsertCheck,
 } from './checks.js';
 import { oneLine } from './approval-guard.js';
+import { unfamiliarKeyHashes } from './approve.js';
 import { findComment, parseAppId, upsertComment } from './comment.js';
 import type { Config } from './config.js';
 import type { Env } from './env.js';
@@ -95,6 +96,13 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
     config,
     artifactIds: loaded.artifacts.map((a) => a.artifact.id),
     images: imageUrlsFor(loaded, loc, config, env),
+    unfamiliar: await unfamiliarKeyHashes(
+      octokit,
+      repoRef,
+      loc.headSha,
+      loaded.run.needsHuman.filter((e) => !input.approved?.[e.keyHash]),
+      config.snapshotDirs,
+    ),
     approved: input.approved,
     extraNotes: input.extraNotes,
     configError: input.configError,

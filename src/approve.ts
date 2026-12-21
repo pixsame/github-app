@@ -5,6 +5,7 @@ import {
   APPROVAL_LIMITS,
   checkEntryBinding,
   checkEntryPaths,
+  checkSnapshotDirs,
   checkImageBytes,
   oneLine,
 } from './approval-guard.js';
@@ -16,7 +17,13 @@ import {
   type MergedEntry,
   type MergedRun,
 } from './manifest.js';
-import { inspectPath, newTreeCache } from './tree-guard.js';
+import {
+  dirHasPng,
+  inspectPath,
+  newTreeCache,
+  type PathState,
+  type TreeCache,
+} from './tree-guard.js';
 
 export type Selection = 'all' | { keyHashes: string[] } | { names: string[] };
 
@@ -129,6 +136,74 @@ const isUnprocessable = (error: unknown) =>
   typeof error === 'object' &&
   error !== null &&
   (error as { status?: number }).status === 422;
+
+export const UNFAMILIAR_REASON =
+  'new baseline in a directory without any screenshots yet; approve it by name or with its own button so the location gets a look';
+
+/**
+ * A NEW baseline (nothing at the path yet) in a directory that holds no `.png`
+ * at the PR head is an unfamiliar location: a manifest naming a surprising
+ * destination would otherwise ride along with "approve all". Updating an
+ * existing baseline, or adding one next to other screenshots, is familiar, and
+ * so is anything below a configured `snapshotDirs` entry (the owner named
+ * those). Decided from the git trees already read for `inspectPath`.
+ */
+export const isUnfamiliarLocation = async (
+  octokit: ProbotOctokit,
+  repoRef: RepoRef,
+  ref: string,
+  path: string,
+  found: PathState,
+  snapshotDirs: readonly string[] | undefined,
+  cache: TreeCache,
+): Promise<boolean> => {
+  if (found.state !== 'missing') return false;
+  if (snapshotDirs?.length && checkSnapshotDirs(path, snapshotDirs) === null) {
+    return false;
+  }
+  return !(await dirHasPng(octokit, repoRef, ref, path, cache));
+};
+
+/**
+ * Key hashes of the entries "approve all" would leave out as an unfamiliar
+ * location, for the report. A failed lookup flags nothing (approval repeats
+ * the check).
+ */
+export const unfamiliarKeyHashes = async (
+  octokit: ProbotOctokit,
+  repoRef: RepoRef,
+  ref: string,
+  entries: readonly MergedEntry[],
+  snapshotDirs: readonly string[] | undefined,
+): Promise<Set<string>> => {
+  const cache = newTreeCache();
+  const flagged = new Set<string>();
+  for (const merged of entries.slice(0, APPROVAL_LIMITS.maxFiles)) {
+    const path = merged.repoPaths.baseline;
+    if (
+      !path ||
+      merged.unapprovableReason ||
+      !needsHuman(merged.entry.status)
+    ) {
+      continue;
+    }
+    const unfamiliar = await inspectPath(octokit, repoRef, ref, path, cache)
+      .then((found) =>
+        isUnfamiliarLocation(
+          octokit,
+          repoRef,
+          ref,
+          path,
+          found,
+          snapshotDirs,
+          cache,
+        ),
+      )
+      .catch(() => false);
+    if (unfamiliar) flagged.add(merged.keyHash);
+  }
+  return flagged;
+};
 
 /**
  * Copies the selected `.actual.png` files over their baselines in one commit
@@ -291,6 +366,21 @@ export const approve = async (
       );
       if (found.state === 'blocked') {
         skipped.push({ entry: merged, reason: found.reason });
+        continue;
+      }
+      if (
+        approveAll &&
+        (await isUnfamiliarLocation(
+          octokit,
+          repoRef,
+          headSha,
+          merged.repoPaths.baseline,
+          found,
+          req.snapshotDirs,
+          treeCache,
+        ))
+      ) {
+        skipped.push({ entry: merged, reason: UNFAMILIAR_REASON });
         continue;
       }
       const current = found.state === 'file' ? found.sha : null;

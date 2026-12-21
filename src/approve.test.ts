@@ -6,6 +6,8 @@ import {
   gitBlobSha,
   renderCommitMessage,
   selectByName,
+  UNFAMILIAR_REASON,
+  unfamiliarKeyHashes,
 } from './approve.js';
 import { mergeManifests } from './manifest.js';
 import {
@@ -28,6 +30,9 @@ beforeAll(() => nock.disableNetConnect());
 afterEach(() => nock.cleanAll());
 
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
+const BASELINE_DIR = 'cypress/e2e/__image_snapshots__';
+/** A repository whose snapshot directory already holds another screenshot, so new baselines there are familiar. */
+const WITH_SIBLING = { [`${BASELINE_DIR}/other_#0.png`]: '100644' };
 const run = () =>
   mergeManifests([
     {
@@ -144,7 +149,7 @@ describe('approve', () => {
   it('treats a missing baseline as a new file', async () => {
     const actual = png('actual');
     ref().reply(200, { object: { sha: HEAD_SHA } });
-    mockRepoTree({ 'README.md': '100644' });
+    mockRepoTree(WITH_SIBLING);
     nock(API)
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'new-blob' })
@@ -176,7 +181,7 @@ describe('approve', () => {
 
   it('retries once on a non-fast-forward update and gives up if the head changed', async () => {
     const actual = png('actual');
-    mockRepoTree({});
+    mockRepoTree(WITH_SIBLING);
     ref().reply(200, { object: { sha: HEAD_SHA } });
     nock(API)
       .post('/repos/o/r/git/blobs')
@@ -440,8 +445,14 @@ describe('approve selection and path safety', () => {
         manifest: manifest(entries),
       },
     ]);
-  const mockCommit = (onTree?: (tree: { path: string }[]) => void) => {
-    mockRepoTree({});
+  const mockCommit = (
+    onTree?: (tree: { path: string }[]) => void,
+    files: Record<string, string> = {
+      'shots/seed.png': '100644',
+      'x/seed.png': '100644',
+    },
+  ) => {
+    mockRepoTree(files);
     nock(API)
       .post('/repos/o/r/git/blobs')
       .times(5)
@@ -621,6 +632,175 @@ describe('approve selection and path safety', () => {
     });
     expect(result.commitSha).toBeNull();
     expect(result.skipped[0]?.reason).toMatch(/header/);
+  });
+});
+
+describe('approve and unfamiliar locations', () => {
+  const at = (name: string, baseline: string) =>
+    entry({
+      name,
+      images: {
+        baseline: { path: baseline },
+        actual: { path: `${baseline}.actual.png` },
+        diff: { path: null },
+      },
+    });
+  const runOf = (...paths: string[]) =>
+    mergeManifests([
+      {
+        artifactId: 9,
+        artifactName: 'test',
+        zipPath: 'm.json',
+        manifest: manifest(paths.map((p, i) => at(`s${i}`, p))),
+      },
+    ]);
+  const commitMocks = (onTree?: (tree: { path: string }[]) => void) =>
+    nock(API)
+      .post('/repos/o/r/git/blobs')
+      .times(5)
+      .reply(201, { sha: 'b' })
+      .post('/repos/o/r/git/trees', (body) => {
+        onTree?.(body.tree);
+        return true;
+      })
+      .reply(201, { sha: 't1' })
+      .post('/repos/o/r/git/commits')
+      .reply(201, { sha: 'c1' })
+      .patch('/repos/o/r/git/refs/heads%2Ffeat%2Fx')
+      .reply(200, {});
+  const go = (
+    selection: Parameters<typeof approve>[1]['selection'],
+    r = run2,
+  ) => {
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    return approve(
+      octokit,
+      { ...request, selection },
+      { run: r(), readActual: async () => png('x') },
+    );
+  };
+  // one update, one new file next to a screenshot, one new file in a new directory
+  const run2 = () => runOf('shots/old.png', 'shots/new.png', 'fresh/new.png');
+  const repoFiles = { 'shots/old.png': '100644', 'shots/notes.md': '100644' };
+
+  it('approves an update and a new file next to a screenshot, and leaves the new directory out of "approve all"', async () => {
+    mockRepoTree(repoFiles);
+    let paths: string[] = [];
+    commitMocks((tree) => {
+      paths = tree.map((t) => t.path);
+    });
+    const result = await go('all');
+    expect(paths).toEqual(['shots/old.png', 'shots/new.png']);
+    expect(result.skipped).toEqual([
+      { entry: expect.anything(), reason: UNFAMILIAR_REASON },
+    ]);
+    expect(result.skipped[0]?.entry.repoPaths.baseline).toBe('fresh/new.png');
+  });
+
+  it('approves the unfamiliar entry by name and with its own button', async () => {
+    for (const pick of ['name', 'keyHash'] as const) {
+      mockRepoTree(repoFiles);
+      let paths: string[] = [];
+      commitMocks((tree) => {
+        paths = tree.map((t) => t.path);
+      });
+      const target = must(run2().entries[2]);
+      const result = await go(
+        pick === 'name'
+          ? { names: [target.entry.name] }
+          : { keyHashes: [target.keyHash] },
+      );
+      expect(paths).toEqual(['fresh/new.png']);
+      expect(result.skipped).toEqual([]);
+      nock.cleanAll();
+    }
+  });
+
+  it('commits nothing when "approve all" only holds unfamiliar locations', async () => {
+    mockRepoTree({ 'shots/notes.md': '100644' });
+    const result = await go('all', () => runOf('fresh/a.png', 'shots/b.png'));
+    expect(result.commitSha).toBeNull();
+    expect(result.skipped.map((s) => s.reason)).toEqual([
+      UNFAMILIAR_REASON,
+      UNFAMILIAR_REASON,
+    ]);
+  });
+
+  it('does not count a symlink named .png as a screenshot', async () => {
+    mockRepoTree({ 'shots/link.png': '120000' });
+    const result = await go('all', () => runOf('shots/b.png'));
+    expect(result.skipped.map((s) => s.reason)).toEqual([UNFAMILIAR_REASON]);
+  });
+
+  it('treats a new directory below the configured snapshotDirs as familiar and keeps refusing outside them', async () => {
+    mockRepoTree(repoFiles);
+    commitMocks();
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    const inside = await approve(
+      octokit,
+      { ...request, selection: 'all', snapshotDirs: ['fresh'] },
+      { run: runOf('fresh/new.png'), readActual: async () => png('x') },
+    );
+    expect(inside.commitSha).toBe('c1');
+
+    // outside the hard restriction it stays refused, by name too
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    const outside = await approve(
+      octokit,
+      {
+        ...request,
+        selection: { names: ['s0'] },
+        snapshotDirs: ['shots'],
+      },
+      { run: runOf('fresh/new.png'), readActual: async () => png('x') },
+    );
+    expect(outside.skipped[0]?.reason).toMatch(/snapshotDirs/);
+  });
+
+  it('reuses the tree lookups for entries of the same directory', async () => {
+    const { requests } = mockRepoTree(repoFiles);
+    commitMocks();
+    await go('all', () => runOf('shots/a.png', 'shots/b.png', 'shots/c.png'));
+    // the root and the shots trees are each read once for all three entries
+    expect(requests.filter((r) => r === 'tree-shots')).toHaveLength(1);
+    expect(requests.filter((r) => r === 'tree-0')).toHaveLength(1);
+  });
+});
+
+describe('unfamiliarKeyHashes', () => {
+  it('flags new baselines in directories without a png, for the report', async () => {
+    mockRepoTree({ 'shots/old.png': '100644' });
+    const merged = mergeManifests([
+      {
+        artifactId: 9,
+        artifactName: 'test',
+        zipPath: 'm.json',
+        manifest: manifest(
+          ['shots/old.png', 'shots/new.png', 'fresh/new.png'].map((p, i) =>
+            entry({
+              name: `s${i}`,
+              images: {
+                baseline: { path: p },
+                actual: { path: `${p}.actual.png` },
+                diff: { path: null },
+              },
+            }),
+          ),
+        ),
+      },
+    ]);
+    const flagged = await unfamiliarKeyHashes(
+      octokit,
+      { owner: 'o', repo: 'r' },
+      HEAD_SHA,
+      merged.entries,
+      [],
+    );
+    expect(
+      merged.entries
+        .filter((e) => flagged.has(e.keyHash))
+        .map((e) => e.repoPaths.baseline),
+    ).toEqual(['fresh/new.png']);
   });
 });
 

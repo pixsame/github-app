@@ -120,6 +120,32 @@ describe('renderComment', () => {
     expect(conclusionFor(ctx)).toBe('success');
   });
 
+  it('shows the destination and a note for a new baseline in an unfamiliar location', () => {
+    const ctx = ctxFor([entry()]);
+    const flagged = must(ctx.run.entries[0]);
+    const withNote = { ...ctx, unfamiliar: new Set([flagged.keyHash]) };
+    const path = must(flagged.repoPaths.baseline);
+    for (const text of [
+      renderComment(withNote),
+      renderCheckSummary(withNote).summary,
+    ]) {
+      expect(text).toContain(`\`${path}\``);
+      expect(text).toContain('without any screenshots yet');
+    }
+    expect(renderPerImageCheck(flagged, withNote).summary).toContain(
+      'not part of "Approve all"',
+    );
+    expect(renderComment(ctx)).not.toContain('without any screenshots yet');
+    // once approved the note goes away
+    const approved = {
+      ...withNote,
+      approved: { [flagged.keyHash]: { by: 'alice', sha: HEAD_SHA } },
+    };
+    expect(renderComment(approved)).not.toContain(
+      'without any screenshots yet',
+    );
+  });
+
   it('explains unapprovable and colliding entries', () => {
     const linux = entry();
     const mac = entry({

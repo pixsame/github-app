@@ -56,6 +56,8 @@ export type ReportContext = {
   config: Config;
   /** Signed image links for an entry, `null` when images are off or missing. */
   images: (entry: MergedEntry) => ImageUrls | null;
+  /** Key hashes of entries that would create a baseline in a directory without screenshots; "approve all" leaves them out. */
+  unfamiliar?: ReadonlySet<string>;
   /** Entries approved from this report, by key hash. */
   approved?: Record<string, Approval>;
   /** Extra remarks shown with the notes; must already be safe Markdown (use `code`/`mdText`). */
@@ -169,6 +171,13 @@ const notes = (ctx: ReportContext) => {
       lines.push(
         `${code(displayName(entry, ctx.run))} shares its baseline file with another platform; approve it on its own, not with "Approve all".`,
       );
+    } else if (
+      ctx.unfamiliar?.has(entry.keyHash) &&
+      !ctx.approved?.[entry.keyHash]
+    ) {
+      lines.push(
+        `${code(displayName(entry, ctx.run))} would create a new baseline at ${baselineTarget(entry)}, in a directory without any screenshots yet; "Approve all" leaves it out. Approve it by name or with its own button once the location looks right.`,
+      );
     }
   }
   const unapproved = ctx.run.needsHuman.filter(
@@ -254,7 +263,10 @@ export const renderPerImageCheck = (
         .map((k) => `**${k}**\n\n![${k}](${urls[k as keyof ImageUrls]})`)
         .join('\n\n')
     : '';
-  const summary = `${testCell(entry).replace('<br>', ' › ')}\n\nbaseline file: ${baselineTarget(entry)}\n\n${mdText(entry.entry.message, 1000)}\n\n${images}`;
+  const location = ctx.unfamiliar?.has(entry.keyHash)
+    ? ' (new baseline in a directory without any screenshots yet; not part of "Approve all")'
+    : '';
+  const summary = `${testCell(entry).replace('<br>', ' › ')}\n\nbaseline file: ${baselineTarget(entry)}${location}\n\n${mdText(entry.entry.message, 1000)}\n\n${images}`;
   return { title, summary };
 };
 
@@ -293,7 +305,7 @@ export const renderComment = (ctx: ReportContext): string => {
       '',
       `${testCell(entry).replace('<br>', ' › ')} · diff ${percent(entry.entry.comparison.diffRatio)}, threshold ${percent(entry.entry.comparison.threshold)}${platformLabel(entry.entry) ? ` · ${mdText(platformLabel(entry.entry), 120)}` : ''}`,
       '',
-      `baseline file: ${baselineTarget(entry)}`,
+      `baseline file: ${baselineTarget(entry)}${ctx.unfamiliar?.has(entry.keyHash) ? ' ⚠️ new location, see the notes' : ''}`,
       '',
       thumbnails(entry, ctx.images(entry)),
       '',
