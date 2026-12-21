@@ -12,7 +12,7 @@ describe('readEnv', () => {
       publicUrl: 'http://localhost:3100',
       port: 3100,
       host: '0.0.0.0',
-      cacheTtlHours: 168,
+      cacheTtlHours: 336,
       imageUrlTtlHours: 336,
     });
     expect(env.cacheDir).toContain('pixsame-github-app');
@@ -35,10 +35,24 @@ describe('readEnv', () => {
       imageUrlSecret: 'i',
       publicUrl: 'https://vr.example.test',
       port: 4000,
-      cacheTtlHours: 168,
+      cacheTtlHours: 336,
       maxFileBytes: 10,
       logLevel: 'debug',
     });
+  });
+});
+
+describe('readEnv cache TTL', () => {
+  it('never lets the cache TTL fall below the image link TTL', () => {
+    expect(
+      readEnv({ CACHE_TTL_HOURS: '24', IMAGE_URL_TTL_HOURS: '48' }),
+    ).toMatchObject({ cacheTtlHours: 48, imageUrlTtlHours: 48 });
+  });
+
+  it('keeps a longer cache TTL', () => {
+    expect(
+      readEnv({ CACHE_TTL_HOURS: '1000', IMAGE_URL_TTL_HOURS: '48' }),
+    ).toMatchObject({ cacheTtlHours: 1000 });
   });
 });
 

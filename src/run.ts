@@ -1,4 +1,5 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ProbotOctokit } from 'probot';
 import {
@@ -61,9 +62,23 @@ export type EmptyRun = {
 
 export type LoadRunDeps = { fetchImpl?: FetchLike };
 
-const INDEX_FILE = '.index.json';
+/**
+ * Layout of one cached artifact (`dir`): `index-v2.json` (written by this
+ * module only, after a complete extraction) next to `content/` (the extracted
+ * files). A zip entry can only ever land inside `content/`, so it cannot
+ * reach the index.
+ */
+const INDEX_FILE = 'index-v2.json';
+const CONTENT_DIR = 'content';
 
-const relativeFiles = (dir: string, files: ExtractedFiles) =>
+type FileIndex = Record<string, { size: number; path: string }>;
+
+const isInside = (dir: string, target: string): boolean => {
+  const rel = path.relative(dir, target);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
+
+const relativeFiles = (dir: string, files: ExtractedFiles): FileIndex =>
   Object.fromEntries(
     [...files].map(([zipPath, f]) => [
       zipPath,
@@ -71,20 +86,96 @@ const relativeFiles = (dir: string, files: ExtractedFiles) =>
     ]),
   );
 
+/**
+ * Turns an index into absolute paths. Returns `null` (a cache miss) when the
+ * index is malformed or any path leaves `contentDir`.
+ */
 const absoluteFiles = (
+  contentDir: string,
+  index: unknown,
+): ExtractedFiles | null => {
+  if (typeof index !== 'object' || index === null || Array.isArray(index)) {
+    return null;
+  }
+  const files: ExtractedFiles = new Map();
+  for (const [zipPath, f] of Object.entries(index)) {
+    const value = f as { size?: unknown; path?: unknown } | null;
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      typeof value.size !== 'number' ||
+      typeof value.path !== 'string' ||
+      value.path.includes('\0')
+    ) {
+      return null;
+    }
+    const abs = path.resolve(contentDir, value.path);
+    if (!isInside(contentDir, abs)) return null;
+    files.set(zipPath, { size: value.size, path: abs });
+  }
+  return files;
+};
+
+const readCached = async (dir: string): Promise<ExtractedFiles | null> => {
+  try {
+    const index: unknown = JSON.parse(
+      await readFile(path.join(dir, INDEX_FILE), 'utf8'),
+    );
+    return absoluteFiles(path.join(dir, CONTENT_DIR), index);
+  } catch {
+    return null;
+  }
+};
+
+const downloadAndExtract = async (
+  octokit: ProbotOctokit,
+  loc: Pick<RunLocator, 'owner' | 'repo'>,
+  artifactId: number,
   dir: string,
-  index: Record<string, { size: number; path: string }>,
-): ExtractedFiles =>
-  new Map(
-    Object.entries(index).map(([zipPath, f]) => [
+  env: Env,
+  deps: LoadRunDeps,
+): Promise<ExtractedFiles> => {
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const id = randomUUID();
+  const zipPath = `${dir}.${id}.zip`;
+  const staging = path.join(dir, `staging-${id}`);
+  const contentDir = path.join(dir, CONTENT_DIR);
+  try {
+    await downloadArtifactZip(
+      octokit,
+      { owner: loc.owner, repo: loc.repo, artifactId },
       zipPath,
-      { size: f.size, path: path.join(dir, f.path) },
-    ]),
-  );
+      { maxBytes: env.maxArtifactBytes, fetchImpl: deps.fetchImpl },
+    );
+    const extracted = await extractZip(zipPath, staging, {
+      keep: keepImagesAndManifests,
+      maxFileBytes: env.maxFileBytes,
+    });
+    const index = relativeFiles(staging, extracted);
+    // a reader never sees a half-extracted `content/`: it appears by rename
+    await mkdir(staging, { recursive: true });
+    await rename(staging, contentDir);
+    const files = absoluteFiles(contentDir, index);
+    if (!files) throw new Error('Extracted file escaped the cache directory');
+    const indexTmp = path.join(dir, `${INDEX_FILE}.${id}.tmp`);
+    await writeFile(indexTmp, JSON.stringify(index));
+    await rename(indexTmp, path.join(dir, INDEX_FILE));
+    return files;
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  } finally {
+    await rm(zipPath, { force: true });
+  }
+};
+
+const inFlight = new Map<string, Promise<ExtractedFiles>>();
 
 /**
  * Makes an artifact's PNGs and manifests available on disk, downloading and
- * extracting it once; later calls (image requests, approvals) hit the cache.
+ * extracting it once; later calls (image requests, approvals) hit the cache,
+ * and concurrent calls for the same artifact share one download.
  */
 export const ensureArtifact = async (
   octokit: ProbotOctokit,
@@ -100,36 +191,15 @@ export const ensureArtifact = async (
     run: loc.runId,
     a: artifact.id,
   });
-  try {
-    const index = JSON.parse(
-      await readFile(path.join(dir, INDEX_FILE), 'utf8'),
-    ) as Record<string, { size: number; path: string }>;
-    return absoluteFiles(dir, index);
-  } catch {
-    // not cached yet
-  }
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
-  const zipPath = `${dir}.zip`;
-  try {
-    await downloadArtifactZip(
-      octokit,
-      { owner: loc.owner, repo: loc.repo, artifactId: artifact.id },
-      zipPath,
-      { maxBytes: env.maxArtifactBytes, fetchImpl: deps.fetchImpl },
-    );
-    const files = await extractZip(zipPath, dir, {
-      keep: keepImagesAndManifests,
-      maxFileBytes: env.maxFileBytes,
-    });
-    await writeFile(
-      path.join(dir, INDEX_FILE),
-      JSON.stringify(relativeFiles(dir, files)),
-    );
-    return files;
-  } finally {
-    await rm(zipPath, { force: true });
-  }
+  const pending = inFlight.get(dir);
+  if (pending) return pending;
+  const work = (async () => {
+    const cached = await readCached(dir);
+    if (cached) return cached;
+    return downloadAndExtract(octokit, loc, artifact.id, dir, env, deps);
+  })().finally(() => inFlight.delete(dir));
+  inFlight.set(dir, work);
+  return work;
 };
 
 /** Lists, downloads and merges every manifest of a workflow run. */

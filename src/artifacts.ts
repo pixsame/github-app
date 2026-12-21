@@ -261,6 +261,10 @@ export const findManifestFiles = (
   return [...zipPaths].filter((p) => isMatch(p)).sort();
 };
 
+/** File names the cache keeps for itself; never extracted from a zip, whatever the folder. */
+const RESERVED_NAMES = new Set(['.index.json', 'index-v2.json']);
+
 /** What we keep from an artifact: the PNGs and the JSON manifests. */
 export const keepImagesAndManifests = (zipEntryPath: string) =>
-  /\.(png|json)$/i.test(zipEntryPath);
+  /\.(png|json)$/i.test(zipEntryPath) &&
+  !RESERVED_NAMES.has(zipEntryPath.split('/').pop()?.toLowerCase() ?? '');

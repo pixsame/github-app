@@ -59,21 +59,21 @@ Thumbnails are served by the app from the downloaded artifact through unguessabl
 
 ### Environment
 
-| variable                  | meaning                                                            |
-| ------------------------- | ------------------------------------------------------------------ |
-| `APP_ID`, `PRIVATE_KEY`   | GitHub App credentials (`PRIVATE_KEY` as PEM or base64 of the PEM) |
-| `WEBHOOK_SECRET`          | webhook secret configured on the app                               |
-| `IMAGE_URL_SECRET`        | signs image links, e.g. `openssl rand -hex 32`                     |
-| `PUBLIC_URL`              | public origin of this server, used in image links                  |
-| `PORT`, `HOST`            | listen address, default `3100` / `0.0.0.0`                         |
-| `CACHE_DIR`               | where extracted artifacts live; put it on a volume                 |
-| `CACHE_TTL_HOURS`         | how long extracted artifacts are kept, default 168                 |
-| `CACHE_MAX_BYTES`         | cache size cap, default 5 GiB (oldest artifacts go first)          |
-| `IMAGE_URL_TTL_HOURS`     | upper bound for image link lifetime, default 336                   |
-| `MAX_ARTIFACT_BYTES`      | per-run download budget, default 2 GiB                             |
-| `MAX_FILE_BYTES`          | largest file extracted from an artifact, default 50 MiB            |
-| `WEBHOOK_PROXY_URL`       | a [smee.io](https://smee.io) channel for local development         |
-| `LOG_LEVEL`, `LOG_FORMAT` | Probot logging, `info` / `json` in production                      |
+| variable                  | meaning                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------- |
+| `APP_ID`, `PRIVATE_KEY`   | GitHub App credentials (`PRIVATE_KEY` as PEM or base64 of the PEM)                    |
+| `WEBHOOK_SECRET`          | webhook secret configured on the app                                                  |
+| `IMAGE_URL_SECRET`        | signs image links, e.g. `openssl rand -hex 32`                                        |
+| `PUBLIC_URL`              | public origin of this server, used in image links                                     |
+| `PORT`, `HOST`            | listen address, default `3100` / `0.0.0.0`                                            |
+| `CACHE_DIR`               | where extracted artifacts live; put it on a volume                                    |
+| `CACHE_TTL_HOURS`         | how long extracted artifacts are kept, default 168; never below `IMAGE_URL_TTL_HOURS` |
+| `CACHE_MAX_BYTES`         | cache size cap, default 5 GiB (oldest artifacts go first)                             |
+| `IMAGE_URL_TTL_HOURS`     | upper bound for image link lifetime, default 336                                      |
+| `MAX_ARTIFACT_BYTES`      | per-run download budget, default 2 GiB                                                |
+| `MAX_FILE_BYTES`          | largest file extracted from an artifact, default 50 MiB                               |
+| `WEBHOOK_PROXY_URL`       | a [smee.io](https://smee.io) channel for local development                            |
+| `LOG_LEVEL`, `LOG_FORMAT` | Probot logging, `info` / `json` in production                                         |
 
 ### Register the app
 

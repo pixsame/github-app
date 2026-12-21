@@ -45,6 +45,7 @@ export const decodePrivateKey = (value: string | undefined) => {
 export const readEnv = (env: NodeJS.ProcessEnv = process.env): Env => {
   const port = num(env.PORT, 3100);
   const webhookSecret = env.WEBHOOK_SECRET || 'development';
+  const imageUrlTtlHours = num(env.IMAGE_URL_TTL_HOURS, 24 * 14);
   return {
     appId: env.APP_ID || undefined,
     privateKey: decodePrivateKey(env.PRIVATE_KEY),
@@ -57,9 +58,10 @@ export const readEnv = (env: NodeJS.ProcessEnv = process.env): Env => {
     cacheDir: env.CACHE_DIR || path.join(os.tmpdir(), 'pixsame-github-app'),
     port,
     host: env.HOST || '0.0.0.0',
-    cacheTtlHours: num(env.CACHE_TTL_HOURS, 24 * 7),
+    // never shorter than the link TTL: a valid link must not trigger a re-download of a swept artifact
+    cacheTtlHours: Math.max(num(env.CACHE_TTL_HOURS, 24 * 7), imageUrlTtlHours),
     cacheMaxBytes: num(env.CACHE_MAX_BYTES, 5 * GiB),
-    imageUrlTtlHours: num(env.IMAGE_URL_TTL_HOURS, 24 * 14),
+    imageUrlTtlHours,
     maxArtifactBytes: num(env.MAX_ARTIFACT_BYTES, 2 * GiB),
     maxFileBytes: num(env.MAX_FILE_BYTES, 50 * MiB),
     webhookProxyUrl: env.WEBHOOK_PROXY_URL || undefined,
