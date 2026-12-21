@@ -260,6 +260,31 @@ export const ensureArtifact = async (
   return work;
 };
 
+/**
+ * A manifest of the pre-standard format (`version: 1`, no `reportFormat`),
+ * which the old `@frsource` Cypress plugin wrote, gets a sentence that says what
+ * to do instead of a list of missing fields. `undefined` for anything else.
+ */
+export const legacyHint = (text: string): string | undefined => {
+  const json: unknown = (() => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (
+    typeof json === 'object' &&
+    json !== null &&
+    !('reportFormat' in json) &&
+    'version' in json &&
+    typeof json.version === 'number'
+  ) {
+    return `it is in the format of version ${json.version}, which this app no longer reads; update the writer to \`@pixsame/cypress-plugin-visual-regression-diff\` or \`@pixsame/playwright-visual-regression-diff\`, which write \`visual-regression-manifest\`.`;
+  }
+  return undefined;
+};
+
 /** Lists, downloads and merges every manifest of a workflow run. */
 export const loadRun = async (
   octokit: ProbotOctokit,
@@ -318,19 +343,17 @@ export const loadRun = async (
       const file = cached.files.get(zipPath);
       if (!file) continue;
       const where = { artifactName: cached.artifact.name, zipPath };
+      const text = await readFile(file.path, 'utf8').catch(() => '');
       try {
         sources.push({
           artifactId: cached.artifact.id,
           ...where,
           label: sourceLabel(where),
-          manifest: parseManifestJson(
-            await readFile(file.path, 'utf8'),
-            sourceLabel(where),
-          ),
+          manifest: parseManifestJson(text, sourceLabel(where)),
         });
       } catch (error) {
         warnings.push(
-          `\`${sourceLabel(where)}\` could not be read: ${(error as Error).message}`,
+          `\`${sourceLabel(where)}\` could not be read: ${legacyHint(text) ?? (error as Error).message}`,
         );
       }
     }

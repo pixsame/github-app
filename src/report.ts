@@ -105,12 +105,21 @@ export const code = (value: string) => `\`${codeText(value)}\``;
 
 export const escapeCell = (value: string) => value.replace(/\|/g, '\\|');
 
-/** Screenshot name, with the target appended when several targets share it. */
+/**
+ * Screenshot name, with what tells it from the others of that name appended:
+ * its target (`linux / chrome`) when several targets share the name and, when
+ * entries of one target still share it (the same name in two test files), the
+ * test file as well. It is what people type to pick an entry, so entries that
+ * cannot be told apart stay ambiguous and are never guessed.
+ */
 export const displayName = (entry: MergedEntry, run: MergedRun) => {
   const same = run.entries.filter((e) => e.entry.name === entry.entry.name);
+  if (same.length < 2) return entry.entry.name;
   const label = entryTargetLabel(entry);
-  return same.length > 1 && label
-    ? `${entry.entry.name} (${label})`
+  const clash = same.filter((e) => entryTargetLabel(e) === label).length > 1;
+  const detail = [label, clash ? entryTestFile(entry) : null].filter(Boolean);
+  return detail.length
+    ? `${entry.entry.name} (${detail.join(', ')})`
     : entry.entry.name;
 };
 
@@ -156,6 +165,7 @@ export const headline = (ctx: ReportContext) => {
   if (counts.created > 0) parts.push(`${counts.created} new`);
   if (counts.updated > 0) parts.push(`${counts.updated} updated`);
   if (counts.approved > 0) parts.push(`${counts.approved} approved locally`);
+  if (ctx.run.entries.length === 0) return 'no screenshots in this run';
   parts.push(`${counts.passed} passed`);
   return parts.join(', ');
 };
@@ -263,7 +273,9 @@ export const renderCheckSummary = (
     );
   const table = rows.length
     ? `| screenshot | test | status | diff / threshold | target | baseline file |\n| --- | --- | --- | --- | --- | --- |\n${rows.join('\n')}`
-    : 'Every comparison passed.';
+    : ctx.run.entries.length === 0
+      ? 'The manifest lists no screenshots, so there is nothing to compare or approve.'
+      : 'Every comparison passed.';
   const summary = `[Run](${ctx.runUrl})${runner(ctx)} · commit ${ctx.headSha.slice(0, 7)}\n\n${table}\n${notes(ctx)}${footer(ctx)}`;
   const text = ctx.run.needsHuman.length
     ? `Approve from the buttons on this check, or comment \`/${commandHint(ctx)}\` (all) or \`/${commandHint(ctx)} \`name\` …\` (some) on the pull request.`

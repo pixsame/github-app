@@ -14,6 +14,7 @@ import { findComment, parseAppId, upsertComment } from './comment.js';
 import type { Config } from './config.js';
 import type { Env } from './env.js';
 import type { PrInfo } from './pr.js';
+import { mdText } from './text.js';
 import {
   conclusionFor,
   displayName,
@@ -68,9 +69,14 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
               : ''
           }.`
         : `No file matching \`${config.manifestGlob}\` was found in the artifacts.`;
-    const lines = [reason, ...loaded.warnings.map((w) => `- ${w}`)];
+    const lines = [
+      reason,
+      ...loaded.warnings.map((w) => `- ${mdText(w, 500)}`),
+    ];
     if (input.configError) {
-      lines.push(`- Config is invalid, using defaults: ${input.configError}`);
+      lines.push(
+        `- Config is invalid, using defaults: ${mdText(input.configError, 500)}`,
+      );
     }
     await upsertCheck(octokit, repoRef, {
       headSha: loc.headSha,
