@@ -336,3 +336,76 @@ export const appComment = (id: number, body: string) => ({
   user: { login: 'pixsame[bot]', type: 'Bot' },
   performed_via_github_app: { id: 123 },
 });
+
+export type RepoFile = string | { mode: string; sha?: string };
+
+/**
+ * Mocks `git.getCommit` and `git.getTree` for one commit of o/r from a flat
+ * list of files, the way GitHub's tree API reports them: directories are
+ * `040000` trees, regular files `100644`/`100755` blobs, a symlink (to a file
+ * or to a directory) a `120000` blob and a submodule a `160000` commit. The
+ * value of a path is its mode or `{ mode, sha }`. `requests` lists the tree
+ * and commit lookups made, to assert the number of calls.
+ */
+export const mockRepoTree = (
+  files: Record<string, RepoFile>,
+  { commit = HEAD_SHA, rootSha = 'tree-0' } = {},
+) => {
+  type Item = { path: string; mode: string; type: string; sha: string };
+  const trees = new Map<string, Item[]>([['', []]]);
+  const treeSha = (dir: string) =>
+    dir ? `tree-${dir.replaceAll('/', '~')}` : rootSha;
+  const typeOf = (mode: string) =>
+    mode === '040000' ? 'tree' : mode === '160000' ? 'commit' : 'blob';
+  const ensureDir = (dir: string): void => {
+    if (trees.has(dir)) return;
+    trees.set(dir, []);
+    const cut = dir.lastIndexOf('/');
+    const parent = cut < 0 ? '' : dir.slice(0, cut);
+    ensureDir(parent);
+    trees.get(parent)?.push({
+      path: dir.slice(cut + 1),
+      mode: '040000',
+      type: 'tree',
+      sha: treeSha(dir),
+    });
+  };
+  for (const [path, spec] of Object.entries(files)) {
+    const { mode, sha } = typeof spec === 'string' ? { mode: spec } : spec;
+    const cut = path.lastIndexOf('/');
+    const dir = cut < 0 ? '' : path.slice(0, cut);
+    ensureDir(dir);
+    if (mode === '040000') {
+      ensureDir(path);
+    } else {
+      trees.get(dir)?.push({
+        path: path.slice(cut + 1),
+        mode,
+        type: typeOf(mode),
+        sha: sha ?? `blob-${path.replaceAll('/', '~')}`,
+      });
+    }
+  }
+  const bySha = new Map(
+    [...trees].map(([dir, tree]) => [treeSha(dir), tree] as const),
+  );
+  const requests: string[] = [];
+  nock(API)
+    .persist()
+    .get(`/repos/o/r/git/commits/${commit}`)
+    .reply(() => {
+      requests.push('commit');
+      return [200, { tree: { sha: rootSha } }];
+    })
+    .get(/^\/repos\/o\/r\/git\/trees\/[^/?]+/)
+    .query(true)
+    .reply((uri) => {
+      const sha = decodeURIComponent(uri.split('?')[0]?.split('/').pop() ?? '');
+      requests.push(sha);
+      const tree = bySha.get(sha);
+      return tree
+        ? [200, { sha, tree, truncated: false }]
+        : [404, { message: 'Not Found' }];
+    });
+  return { requests };
+};

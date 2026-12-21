@@ -8,42 +8,129 @@ export type PathState =
   /** A symlink, submodule or directory sits at the path or at an ancestor. */
   | { state: 'blocked'; reason: string };
 
-const isNotFound = (error: unknown) =>
-  typeof error === 'object' &&
-  error !== null &&
-  (error as { status?: number }).status === 404;
+type TreeEntry = { path?: string; mode?: string; type?: string; sha?: string };
+type Listing = { entries: TreeEntry[]; truncated: boolean };
 
-const lookup = async (
-  octokit: ProbotOctokit,
-  { owner, repo }: RepoRef,
-  ref: string,
-  path: string,
-) => {
-  try {
-    const { data } = await octokit.rest.repos.getContent({
-      owner,
-      repo,
-      path,
-      ref,
-    });
-    return data;
-  } catch (error) {
-    if (isNotFound(error)) return null;
-    throw error;
-  }
+/**
+ * Memoises the tree lookups of one approval: the root tree of the commit and
+ * every directory listing by tree sha, so several baselines in the same
+ * directory cost one request.
+ */
+export type TreeCache = {
+  roots: Map<string, Promise<string>>;
+  trees: Map<string, Promise<Listing>>;
 };
 
-/** Type of the tree entry at `path` (as `ref` lists it in its parent directory), or `null` when the listing does not show it. */
-const entryType = async (
+export const newTreeCache = (): TreeCache => ({
+  roots: new Map(),
+  trees: new Map(),
+});
+
+const memo = <T>(
+  map: Map<string, Promise<T>>,
+  key: string,
+  load: () => Promise<T>,
+): Promise<T> => {
+  const hit = map.get(key);
+  if (hit) return hit;
+  const pending = load();
+  map.set(key, pending);
+  // do not keep a failed lookup
+  pending.catch(() => map.delete(key));
+  return pending;
+};
+
+const listDir = (
+  octokit: ProbotOctokit,
+  { owner, repo }: RepoRef,
+  cache: TreeCache,
+  treeSha: string,
+): Promise<Listing> =>
+  memo(cache.trees, treeSha, async () => {
+    const { data } = await octokit.rest.git.getTree({
+      owner,
+      repo,
+      tree_sha: treeSha,
+    });
+    return { entries: data.tree, truncated: Boolean(data.truncated) };
+  });
+
+const rootTree = (
+  octokit: ProbotOctokit,
+  { owner, repo }: RepoRef,
+  cache: TreeCache,
+  ref: string,
+): Promise<string> =>
+  memo(cache.roots, ref, async () => {
+    const { data } = await octokit.rest.git.getCommit({
+      owner,
+      repo,
+      commit_sha: ref,
+    });
+    return data.tree.sha;
+  });
+
+type Located =
+  | { kind: 'blocked'; reason: string }
+  /** An ancestor directory does not exist. */
+  | { kind: 'no-parent' }
+  | {
+      kind: 'parent';
+      listing: Listing;
+      entry: TreeEntry | undefined;
+    };
+
+const isRegularBlob = (entry: TreeEntry): boolean =>
+  entry.type === 'blob' && (entry.mode === '100644' || entry.mode === '100755');
+
+const describeEntry = (entry: TreeEntry): string => {
+  if (entry.mode === '120000') return 'a symlink';
+  if (entry.mode === '160000' || entry.type === 'commit') {
+    return 'a submodule';
+  }
+  if (entry.type === 'tree') return 'a directory';
+  if (isRegularBlob(entry)) return 'a file';
+  return 'something that is not a regular file';
+};
+
+/** Walks `path` through the git trees of `ref`, one listing per directory level. */
+const locate = async (
   octokit: ProbotOctokit,
   repoRef: RepoRef,
   ref: string,
   path: string,
-): Promise<string | null> => {
-  const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-  const listing = await lookup(octokit, repoRef, ref, parent);
-  if (!Array.isArray(listing)) return null;
-  return listing.find((item) => item.path === path)?.type ?? null;
+  cache: TreeCache,
+): Promise<Located> => {
+  const segments = path.split('/');
+  const name = segments.pop() as string;
+  let treeSha = await rootTree(octokit, repoRef, cache, ref);
+  let walked = '';
+  for (const segment of segments) {
+    walked = walked ? `${walked}/${segment}` : segment;
+    const listing = await listDir(octokit, repoRef, cache, treeSha);
+    const entry = listing.entries.find((e) => e.path === segment);
+    if (!entry) {
+      return listing.truncated
+        ? {
+            kind: 'blocked',
+            reason: `the listing of the directory above \`${walked}\` is too large to verify`,
+          }
+        : { kind: 'no-parent' };
+    }
+    if (entry.type !== 'tree' || entry.mode !== '040000' || !entry.sha) {
+      return {
+        kind: 'blocked',
+        reason: `\`${walked}\` is not a directory (${describeEntry(entry)} is in its place)`,
+      };
+    }
+    treeSha = entry.sha;
+  }
+  const listing = await listDir(octokit, repoRef, cache, treeSha);
+  return {
+    kind: 'parent',
+    listing,
+    entry: listing.entries.find((e) => e.path === name),
+  };
 };
 
 /**
@@ -52,46 +139,54 @@ const entryType = async (
  * submodule at the path, a directory in its place, a symlink or file where a
  * parent directory should be). The Git Data API would silently replace such
  * entries when a tree is written.
+ *
+& (mode and type), the only source that
+ * tells a symlink to a file from the file itself: the contents API answers
+ * with the target for it, both directly and in directory listings.
  */
 export const inspectPath = async (
   octokit: ProbotOctokit,
   repoRef: RepoRef,
   ref: string,
   path: string,
+  cache: TreeCache = newTreeCache(),
 ): Promise<PathState> => {
-  const data = await lookup(octokit, repoRef, ref, path);
-  if (data) {
-    if (Array.isArray(data)) {
-      return { state: 'blocked', reason: 'a directory is in its place' };
-    }
-    if (data.type !== 'file') {
-      return { state: 'blocked', reason: `a ${data.type} is in its place` };
-    }
-    // For a symlink to a regular file the contents API answers with the
-    // *target* file, so `type: 'file'` proves nothing. A directory listing
-    // reports the entry itself, which tells a symlink (mode 120000) apart.
-    const kind = await entryType(octokit, repoRef, ref, path);
-    if (kind !== 'file') {
-      return {
-        state: 'blocked',
-        reason:
-          kind === 'symlink'
-            ? 'a symlink is in its place'
-            : 'it could not be confirmed to be a regular file',
-      };
-    }
-    return { state: 'file', sha: data.sha };
+  const found = await locate(octokit, repoRef, ref, path, cache);
+  if (found.kind === 'blocked') {
+    return { state: 'blocked', reason: found.reason };
   }
-  // missing: climb to the nearest existing ancestor, which must be a directory
-  let dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-  while (dir) {
-    const parent = await lookup(octokit, repoRef, ref, dir);
-    if (parent) {
-      return Array.isArray(parent)
-        ? { state: 'missing' }
-        : { state: 'blocked', reason: `\`${dir}\` is not a directory` };
-    }
-    dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '';
+  if (found.kind === 'no-parent') return { state: 'missing' };
+  const { entry, listing } = found;
+  if (!entry) {
+    return listing.truncated
+      ? {
+          state: 'blocked',
+          reason: 'the directory listing is too large to verify',
+        }
+      : { state: 'missing' };
   }
-  return { state: 'missing' };
+  if (!isRegularBlob(entry) || !entry.sha) {
+    return {
+      state: 'blocked',
+      reason: `${describeEntry(entry)} is in its place`,
+    };
+  }
+  return { state: 'file', sha: entry.sha };
+};
+
+/** Whether the directory of `path` at `ref` already holds at least one `.png` file (no extra request after `inspectPath`). */
+export const dirHasPng = async (
+  octokit: ProbotOctokit,
+  repoRef: RepoRef,
+  ref: string,
+  path: string,
+  cache: TreeCache = newTreeCache(),
+): Promise<boolean> => {
+  const found = await locate(octokit, repoRef, ref, path, cache);
+  return (
+    found.kind === 'parent' &&
+    found.listing.entries.some(
+      (e) => isRegularBlob(e) && (e.path ?? '').toLowerCase().endsWith('.png'),
+    )
+  );
 };

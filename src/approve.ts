@@ -16,7 +16,7 @@ import {
   type MergedEntry,
   type MergedRun,
 } from './manifest.js';
-import { inspectPath } from './tree-guard.js';
+import { inspectPath, newTreeCache } from './tree-guard.js';
 
 export type Selection = 'all' | { keyHashes: string[] } | { names: string[] };
 
@@ -225,6 +225,8 @@ export const approve = async (
       [];
     const approved: MergedEntry[] = [];
     const approveAll = req.selection === 'all';
+    // tree lookups are shared by all baselines of this approval
+    const treeCache = newTreeCache();
     const claimed = new Set<string>();
     let totalBytes = 0;
 
@@ -311,6 +313,7 @@ export const approve = async (
         repoRef,
         headSha,
         merged.repoPaths.baseline,
+        treeCache,
       );
       if (found.state === 'blocked') {
         skipped.push({ entry: merged, reason: found.reason });

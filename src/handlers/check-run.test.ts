@@ -20,6 +20,7 @@ import {
   OTHER_SHA,
   pull,
   testEnv,
+  mockRepoTree,
 } from '../test-utils.js';
 
 beforeAll(() => nock.disableNetConnect());
@@ -27,7 +28,6 @@ afterEach(() => nock.cleanAll());
 
 const HASH = keyHash(entryKey(entry()));
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
-const BASELINE_DIR = 'cypress/e2e/__image_snapshots__';
 const marker = renderMarker({
   runId: 555,
   attempt: 1,
@@ -100,16 +100,8 @@ describe('check_run.requested_action', () => {
       .reply(200, {})
       .get('/repos/o/r/git/ref/heads%2Ffeat%2Fx')
       .reply(200, { object: { sha: HEAD_SHA } })
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-      .query(true)
-      .reply(404, {})
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
-      .query(true)
-      .reply(200, [])
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'blob-1' })
-      .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
-      .reply(200, { tree: { sha: 'tree-0' } })
       .post('/repos/o/r/git/trees', (body) => {
         tree = body;
         return true;
@@ -119,6 +111,7 @@ describe('check_run.requested_action', () => {
       .reply(201, { sha: 'd'.repeat(40) })
       .patch('/repos/o/r/git/refs/heads%2Ffeat%2Fx')
       .reply(200, {});
+    mockRepoTree({});
     mockRepublish(scope, (body) => {
       comment = body;
     });

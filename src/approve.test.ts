@@ -13,6 +13,7 @@ import {
   entry,
   HEAD_SHA,
   manifest,
+  mockRepoTree,
   must,
   OTHER_SHA,
   png,
@@ -27,7 +28,6 @@ beforeAll(() => nock.disableNetConnect());
 afterEach(() => nock.cleanAll());
 
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
-const BASELINE_DIR = 'cypress/e2e/__image_snapshots__';
 const run = () =>
   mergeManifests([
     {
@@ -76,20 +76,13 @@ describe('approve', () => {
     let tree: unknown;
     let commit: Record<string, unknown> | undefined;
     ref().reply(200, { object: { sha: HEAD_SHA } });
+    mockRepoTree({ [BASELINE]: { mode: '100644', sha: 'old-blob' } });
     nock(API)
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-      .query({ ref: HEAD_SHA })
-      .reply(200, { type: 'file', sha: 'old-blob' })
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
-      .query({ ref: HEAD_SHA })
-      .reply(200, [{ type: 'file', path: BASELINE }])
       .post('/repos/o/r/git/blobs', {
         content: actual.toString('base64'),
         encoding: 'base64',
       })
       .reply(201, { sha: 'new-blob' })
-      .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
-      .reply(200, { tree: { sha: 'tree-0' } })
       .post('/repos/o/r/git/trees', (body) => {
         tree = body;
         return true;
@@ -131,13 +124,7 @@ describe('approve', () => {
   it('skips files that already hold the same bytes and entries without an actual image', async () => {
     const actual = png('actual');
     ref().reply(200, { object: { sha: HEAD_SHA } });
-    nock(API)
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-      .query({ ref: HEAD_SHA })
-      .reply(200, { type: 'file', sha: gitBlobSha(actual) })
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
-      .query({ ref: HEAD_SHA })
-      .reply(200, [{ type: 'file', path: BASELINE }]);
+    mockRepoTree({ [BASELINE]: { mode: '100644', sha: gitBlobSha(actual) } });
 
     const result = await approve(octokit, request, {
       run: run(),
@@ -157,17 +144,10 @@ describe('approve', () => {
   it('treats a missing baseline as a new file', async () => {
     const actual = png('actual');
     ref().reply(200, { object: { sha: HEAD_SHA } });
+    mockRepoTree({ 'README.md': '100644' });
     nock(API)
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-      .query({ ref: HEAD_SHA })
-      .reply(404, { message: 'Not Found' })
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
-      .query(true)
-      .reply(200, [])
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'new-blob' })
-      .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
-      .reply(200, { tree: { sha: 'tree-0' } })
       .post('/repos/o/r/git/trees')
       .reply(201, { sha: 'tree-1' })
       .post('/repos/o/r/git/commits')
@@ -196,19 +176,11 @@ describe('approve', () => {
 
   it('retries once on a non-fast-forward update and gives up if the head changed', async () => {
     const actual = png('actual');
+    mockRepoTree({});
     ref().reply(200, { object: { sha: HEAD_SHA } });
     nock(API)
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-      .query({ ref: HEAD_SHA })
-      .reply(404, {})
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
-      .query(true)
-      .reply(200, [])
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'new-blob' })
-      .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
-      .times(2)
-      .reply(200, { tree: { sha: 'tree-0' } })
       .post('/repos/o/r/git/trees')
       .times(2)
       .reply(201, { sha: 'tree-1' })
@@ -229,16 +201,8 @@ describe('approve', () => {
 
     ref().reply(200, { object: { sha: HEAD_SHA } });
     nock(API)
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-      .query({ ref: HEAD_SHA })
-      .reply(404, {})
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
-      .query(true)
-      .reply(200, [])
       .post('/repos/o/r/git/blobs')
       .reply(201, { sha: 'new-blob' })
-      .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
-      .reply(200, { tree: { sha: 'tree-0' } })
       .post('/repos/o/r/git/trees')
       .reply(201, { sha: 'tree-1' })
       .post('/repos/o/r/git/commits')
@@ -383,10 +347,7 @@ describe('approve', () => {
       'does not replace a %s at the baseline path',
       async (type) => {
         ref().reply(200, { object: { sha: HEAD_SHA } });
-        nock(API)
-          .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-          .query({ ref: HEAD_SHA })
-          .reply(200, { type, sha: 'x' });
+        mockRepoTree({ [BASELINE]: type === 'symlink' ? '120000' : '160000' });
         const result = await approve(octokit, request, {
           run: run(),
           readActual: async () => png('x'),
@@ -399,17 +360,10 @@ describe('approve', () => {
     it('keeps manifest-controlled names out of the commit message structure', async () => {
       let message = '';
       ref().reply(200, { object: { sha: HEAD_SHA } });
+      mockRepoTree({ [BASELINE]: '100644' });
       nock(API)
-        .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-        .query({ ref: HEAD_SHA })
-        .reply(200, { type: 'file', sha: 'old' })
-        .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
-        .query({ ref: HEAD_SHA })
-        .reply(200, [{ type: 'file', path: BASELINE }])
         .post('/repos/o/r/git/blobs')
         .reply(201, { sha: 'b' })
-        .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
-        .reply(200, { tree: { sha: 't0' } })
         .post('/repos/o/r/git/trees')
         .reply(201, { sha: 't1' })
         .post('/repos/o/r/git/commits', (body) => {
@@ -442,17 +396,10 @@ describe('approve', () => {
         },
       ]);
       ref().reply(200, { object: { sha: HEAD_SHA } });
+      mockRepoTree({ [BASELINE]: '100644' });
       nock(API)
-        .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-        .query({ ref: HEAD_SHA })
-        .reply(200, { type: 'file', sha: 'old' })
-        .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
-        .query({ ref: HEAD_SHA })
-        .reply(200, [{ type: 'file', path: BASELINE }])
         .post('/repos/o/r/git/blobs')
         .reply(201, { sha: 'b' })
-        .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
-        .reply(200, { tree: { sha: 't0' } })
         .post('/repos/o/r/git/trees', (body) => body.tree.length === 1)
         .reply(201, { sha: 't1' })
         .post('/repos/o/r/git/commits')
@@ -494,16 +441,11 @@ describe('approve selection and path safety', () => {
       },
     ]);
   const mockCommit = (onTree?: (tree: { path: string }[]) => void) => {
+    mockRepoTree({});
     nock(API)
-      .get(/\/contents\//)
-      .query(true)
-      .times(20)
-      .reply(404, {})
       .post('/repos/o/r/git/blobs')
       .times(5)
       .reply(201, { sha: 'b' })
-      .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
-      .reply(200, { tree: { sha: 't0' } })
       .post('/repos/o/r/git/trees', (body) => {
         onTree?.(body.tree);
         return true;
@@ -657,13 +599,8 @@ describe('approve selection and path safety', () => {
 
   it('refuses a symlink to a regular file at the baseline path', async () => {
     ref().reply(200, { object: { sha: HEAD_SHA } });
-    nock(API)
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
-      .query({ ref: HEAD_SHA })
-      .reply(200, { type: 'file', sha: 'target' })
-      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
-      .query({ ref: HEAD_SHA })
-      .reply(200, [{ type: 'symlink', path: BASELINE }]);
+    // GitHub lists a symlink to a regular file as a 120000 blob
+    mockRepoTree({ [BASELINE]: '120000' });
     const result = await approve(octokit, request, {
       run: run(),
       readActual: async () => png('x'),
