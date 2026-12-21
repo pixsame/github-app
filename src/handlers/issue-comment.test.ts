@@ -15,6 +15,7 @@ import {
   mockArtifact,
   mockAuth,
   mockWorkflowRun,
+  manifest,
   mockNoConfig,
   OTHER_SHA,
   pull,
@@ -35,11 +36,14 @@ const marker = renderMarker({
   artifacts: [9],
 });
 
-const receive = async (payload: unknown) => {
+const receive = async (
+  payload: unknown,
+  zip: Buffer = failingArtifactZip(),
+) => {
   const probot = await createTestProbot(
     createApp({
       env: await testEnv(),
-      fetchImpl: fetchZip(failingArtifactZip()),
+      fetchImpl: fetchZip(zip),
     }),
   );
   await probot.receive({ id: '1', name: 'issue_comment', payload } as never);
@@ -290,6 +294,109 @@ describe('issue_comment.created', () => {
 
     expect(scope.isDone()).toBe(true);
     expect(replies[0]).toMatch(/nothing was committed.*different branch/);
+  });
+
+  describe('name selection that matches nothing', () => {
+    const twoPlatforms = () =>
+      failingArtifactZip(
+        manifest([
+          entry(),
+          entry({
+            images: {
+              baseline: { path: 'other/home_#0.png', width: 10, height: 10 },
+              actual: {
+                path: 'other/home_#0.actual.png',
+                width: 10,
+                height: 10,
+              },
+              diff: { path: null },
+            },
+            platform: {
+              os: 'darwin',
+              arch: 'arm64',
+              browser: { name: 'chrome', version: '130' },
+            },
+          }),
+        ]),
+      );
+
+    /** Runs a command that selects no screenshot; returns the reactions and the replies of the app. */
+    const run = async (body: string, zip?: Buffer) => {
+      const reactions: string[] = [];
+      const replies: string[] = [];
+      const scope = nock(API);
+      mockAuth(scope);
+      mockNoConfig(scope);
+      scope
+        .post('/repos/o/r/issues/comments/900/reactions', (b) => {
+          reactions.push(b.content);
+          return true;
+        })
+        .times(2)
+        .reply(201, {})
+        .get('/repos/o/r/collaborators/alice/permission')
+        .reply(200, { permission: 'write' })
+        .get('/repos/o/r/pulls/7')
+        .reply(200, pull())
+        .get('/repos/o/r/issues/7/comments')
+        .query(true)
+        .times(2)
+        .reply(200, [appComment(2, `${marker}\nold`)]);
+      mockWorkflowRun(scope);
+      mockArtifact(scope);
+      scope
+        .get('/repos/o/r/git/ref/heads%2Ffeat%2Fx')
+        .reply(200, { object: { sha: HEAD_SHA } })
+        .get(`/repos/o/r/commits/${HEAD_SHA}/check-runs`)
+        .query(true)
+        .times(6)
+        .optionally()
+        .reply(200, {
+          total_count: 1,
+          check_runs: [{ id: 70, external_id: '555.1' }],
+        })
+        .patch('/repos/o/r/check-runs/70')
+        .reply(200, {})
+        // one check per screenshot is created by the republished report
+        .post('/repos/o/r/check-runs')
+        .times(2)
+        .optionally()
+        .reply(201, { id: 80 })
+        .patch('/repos/o/r/issues/comments/2')
+        .reply(200, {})
+        .post('/repos/o/r/issues/7/comments', (b) => {
+          replies.push(b.body);
+          return true;
+        })
+        .reply(201, { id: 3 });
+      await receive(issueCommentPayload(body), zip);
+      return { reactions, replies, scope };
+    };
+
+    it('tells the user that an unknown name matches no screenshot', async () => {
+      const { reactions, replies, scope } = await run(
+        '/approve-visuals `nope`',
+      );
+      expect(scope.isDone()).toBe(true);
+      expect(reactions).toEqual(['eyes', 'confused']);
+      expect(replies).toHaveLength(1);
+      expect(replies[0]).toContain('@alice nothing was committed.');
+      expect(replies[0]).toContain('- `nope`: no such screenshot in this run');
+    });
+
+    it('tells the user that a bare name shared by several platforms is ambiguous and nothing was approved', async () => {
+      const { reactions, replies, scope } = await run(
+        '/approve-visuals `home_#0`',
+        twoPlatforms(),
+      );
+      expect(scope.isDone()).toBe(true);
+      expect(reactions).toEqual(['eyes', 'confused']);
+      expect(replies[0]).toContain('@alice nothing was committed.');
+      expect(replies[0]).toContain(
+        '- `home_#0`: matches several screenshots, nothing was approved for it; use the full name as shown in the report',
+      );
+      expect(replies[0]).toContain('`name (linux / chrome)`');
+    });
   });
 
   it('refuses a stale report and reports unknown names', async () => {
