@@ -189,3 +189,61 @@ describe('truncate', () => {
     expect(truncate('short', 100, marker)).toBe('short');
   });
 });
+
+describe('manifest-controlled text', () => {
+  const hostile = entry({
+    name: 'x`\n## fake\n`',
+    message: 'line1\n<!-- hide\n@octocat [a](http://evil)',
+    test: {
+      file: 'a|b.cy.ts',
+      titlePath: ['<!--', 'a\n- [ ] fake', '@team'],
+      retry: 0,
+    },
+  });
+  const run = mergeManifests([
+    {
+      artifactId: 9,
+      artifactName: 'test',
+      zipPath: 'm.json',
+      manifest: manifest([hostile], {
+        runner: {
+          name: 'cy\n<script>',
+          version: '1',
+          testingType: 'e2e',
+          browser: { name: '@evil', version: '1' },
+        },
+      }),
+    },
+  ]);
+  const ctx = ctxFor([hostile], { run, extraNotes: undefined });
+
+  it('keeps every rendered value on one line and inert', () => {
+    const outputs = [
+      renderComment(ctx),
+      renderCheckSummary(ctx).summary,
+      renderPerImageCheck(must(run.entries[0]), ctx).summary,
+    ];
+    for (const out of outputs) {
+      expect(out).not.toContain('\n## fake');
+      expect(out).not.toContain('\n- [ ] fake');
+      expect(out).not.toMatch(/<!-- hide/);
+      expect(out).not.toContain('<script>');
+      expect(out).not.toContain('[a](http://evil)');
+      expect(out).not.toMatch(/@(octocat|team|evil)/);
+      // the only html comment is the marker (comment) and none elsewhere
+      expect(out.match(/<!--/g)?.length ?? 0).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
+describe('extra notes', () => {
+  it('shows skip reasons in the check summary and the comment', () => {
+    const ctx = ctxFor([entry()], {
+      extraNotes: ['`home_#0` was not approved: the image is not a PNG file'],
+    });
+    expect(renderCheckSummary(ctx).summary).toContain(
+      '- `home_#0` was not approved: the image is not a PNG file',
+    );
+    expect(renderComment(ctx)).toContain('was not approved');
+  });
+});

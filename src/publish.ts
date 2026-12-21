@@ -8,6 +8,7 @@ import {
   perImageCheckName,
   upsertCheck,
 } from './checks.js';
+import { oneLine } from './approval-guard.js';
 import { findComment, upsertComment } from './comment.js';
 import type { Config } from './config.js';
 import type { Env } from './env.js';
@@ -40,6 +41,8 @@ export type PublishInput = {
   pr: PrInfo;
   loaded: LoadedRun | EmptyRun;
   approved?: Record<string, Approval>;
+  /** One-line remarks shown under the report's notes (e.g. why screenshots were not approved). */
+  extraNotes?: string[];
 };
 
 export const runUrlFor = (
@@ -92,6 +95,7 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
     config,
     images: imageUrlsFor(loaded, loc, config, env),
     approved: input.approved,
+    extraNotes: input.extraNotes,
     configError: input.configError,
     expiredArtifacts: loaded.expiredArtifacts.map((a) => a.name),
     deployedCommit: env.deployedCommit,
@@ -118,7 +122,10 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
     const approval = input.approved?.[entry.keyHash];
     await upsertCheck(octokit, repoRef, {
       headSha: loc.headSha,
-      name: perImageCheckName(config.checkName, displayName(entry, loaded.run)),
+      name: perImageCheckName(
+        config.checkName,
+        oneLine(displayName(entry, loaded.run)),
+      ),
       externalId: externalId({ ...checkRef, keyHash: entry.keyHash }),
       output: renderPerImageCheck(entry, ctx),
       conclusion: approval ? 'success' : 'failure',

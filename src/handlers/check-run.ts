@@ -6,7 +6,8 @@ import type { Env } from '../env.js';
 import { canApprove } from '../permissions.js';
 import { prFromCheckRun } from '../pr.js';
 import { publishReport, runUrlFor } from '../publish.js';
-import type { Approval } from '../report.js';
+import { code, type Approval } from '../report.js';
+import { mdText } from '../text.js';
 import { loadRun, readActualImage, type LoadRunDeps } from '../run.js';
 import { verifyRunForApproval } from '../run-binding.js';
 
@@ -60,6 +61,7 @@ export const handleCheckRun = async (
   const publish = (
     loaded: Awaited<ReturnType<typeof loadRun>>,
     approved?: Record<string, Approval>,
+    extraNotes?: string[],
   ) =>
     publishReport({
       octokit,
@@ -72,6 +74,7 @@ export const handleCheckRun = async (
       pr,
       loaded,
       approved,
+      extraNotes,
     });
 
   if (identifier === 'refresh') {
@@ -137,7 +140,27 @@ export const handleCheckRun = async (
       runUrl,
     },
     { run: loaded.run, readActual: (entry) => readActualImage(loaded, entry) },
-  );
+  ).catch(async (error: unknown) => {
+    log.error({ err: error }, 'approval failed');
+    await octokit.rest.checks
+      .update({
+        owner,
+        repo,
+        check_run_id: checkRunId,
+        status: 'completed',
+        conclusion: 'failure',
+        output: {
+          title: 'Approval failed',
+          summary:
+            'The approval could not be completed and may not have been committed. Use "Refresh report" to see the current state, then try again.',
+        },
+      })
+      .catch((updateError: unknown) =>
+        log.error({ err: updateError }, 'could not mark the check as failed'),
+      );
+    return null;
+  });
+  if (!result) return;
 
   if (result.staleHead) {
     await publish(loaded);
@@ -160,15 +183,14 @@ export const handleCheckRun = async (
       approved[entry.keyHash] = { by: actor.login, sha: loc.headSha };
     }
   }
-  await publish(loaded, approved);
-  if (result.skipped.some((s) => s.reason !== 'already approved')) {
-    log.info(
-      {
-        skipped: result.skipped.map(
-          (s) => `${s.entry.entry.name}: ${s.reason}`,
-        ),
-      },
-      'some screenshots were not approved',
+  const problems = result.skipped
+    .filter((s) => s.reason !== 'already approved')
+    .map(
+      (s) =>
+        `${code(s.entry.entry.name)} was not approved: ${mdText(s.reason, 300)}`,
     );
+  await publish(loaded, approved, problems);
+  if (problems.length) {
+    log.info({ skipped: problems }, 'some screenshots were not approved');
   }
 };

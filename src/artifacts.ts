@@ -50,7 +50,10 @@ export const listMatchingArtifacts = async (
     }));
 };
 
-export type FetchLike = (url: string) => Promise<{
+export type FetchLike = (
+  url: string,
+  init?: { redirect?: 'manual' },
+) => Promise<{
   ok: boolean;
   status: number;
   headers: { get(name: string): string | null };
@@ -86,6 +89,37 @@ export const assertSafeDownloadUrl = (location: string): void => {
   }
 };
 
+/** Redirect hops followed after the first one GitHub gives us. */
+export const MAX_DOWNLOAD_REDIRECTS = 3;
+
+/**
+ * Fetches `firstUrl` and follows redirects by hand, so that every hop (not just
+ * the first) passes {@link assertSafeDownloadUrl}, up to a hop limit.
+ */
+export const fetchFollowingRedirects = async (
+  firstUrl: string,
+  fetchImpl: FetchLike,
+): Promise<Awaited<ReturnType<FetchLike>>> => {
+  let url = firstUrl;
+  for (let hop = 0; ; hop++) {
+    assertSafeDownloadUrl(url);
+    const response = await fetchImpl(url, { redirect: 'manual' });
+    const location = response.headers.get('location');
+    if (response.status < 300 || response.status >= 400 || !location) {
+      return response;
+    }
+    await response.body?.cancel().catch(() => undefined);
+    if (hop >= MAX_DOWNLOAD_REDIRECTS) {
+      throw new Error('Artifact download was redirected too many times');
+    }
+    try {
+      url = new URL(location, url).toString();
+    } catch {
+      throw new Error('Artifact download URL is not a valid URL');
+    }
+  }
+};
+
 /**
  * Streams an artifact zip to disk. GitHub answers the download endpoint with
  * a redirect to a pre-signed URL; following it manually keeps the zip out of
@@ -115,8 +149,7 @@ export const downloadArtifactZip = async (
       `Artifact ${artifactId}: expected a redirect, got HTTP ${response.status}`,
     );
   }
-  assertSafeDownloadUrl(location);
-  const download = await fetchImpl(location);
+  const download = await fetchFollowingRedirects(location, fetchImpl);
   if (!download.ok || !download.body) {
     throw new Error(
       `Artifact ${artifactId}: download failed with HTTP ${download.status}`,

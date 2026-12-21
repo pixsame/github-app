@@ -6,7 +6,8 @@ import type { Env } from '../env.js';
 import { canApprove } from '../permissions.js';
 import { prFromIssueComment } from '../pr.js';
 import { publishReport, runUrlFor } from '../publish.js';
-import { MARKER_PREFIX, parseMarker, type Approval } from '../report.js';
+import { code, MARKER_PREFIX, parseMarker, type Approval } from '../report.js';
+import { mdText } from '../text.js';
 import { loadRun, readActualImage, type LoadRunDeps } from '../run.js';
 import { verifyRunForApproval } from '../run-binding.js';
 
@@ -172,11 +173,11 @@ export const handleIssueComment = async (
     if (reason === 'already approved') {
       approved[entry.keyHash] = { by: actor.login, sha: loc.headSha };
     } else {
-      problems.push(`\`${entry.entry.name}\`: ${reason}`);
+      problems.push(`${code(entry.entry.name)}: ${mdText(reason, 300)}`);
     }
   }
   for (const name of result.unknown) {
-    problems.push(`\`${name}\`: no such screenshot in this run`);
+    problems.push(`${code(name)}: no such screenshot in this run`);
   }
 
   await publishReport({

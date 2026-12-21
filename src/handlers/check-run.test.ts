@@ -120,6 +120,38 @@ describe('check_run.requested_action', () => {
     expect(comment).toContain('1 approved from this report');
   });
 
+  it('marks the check as failed when the approval throws', async () => {
+    const updates: Record<string, unknown>[] = [];
+    const scope = nock(API);
+    mockAuth(scope);
+    scope.get('/repos/o/r/pulls/7').reply(200, pull());
+    mockNoConfig(scope);
+    scope
+      .get('/repos/o/r/collaborators/alice/permission')
+      .reply(200, { permission: 'write' });
+    mockWorkflowRun(scope);
+    mockArtifact(scope);
+    scope
+      .patch('/repos/o/r/check-runs/77', (body) => {
+        updates.push(body);
+        return true;
+      })
+      .times(2)
+      .reply(200, {})
+      .get('/repos/o/r/git/ref/heads%2Ffeat%2Fx')
+      .reply(500, { message: 'boom' });
+
+    await receive(checkRunPayload(`555.1.${HASH}`, 'approve'));
+
+    expect(scope.isDone()).toBe(true);
+    expect(updates[0]).toMatchObject({ status: 'in_progress' });
+    expect(updates[1]).toMatchObject({
+      status: 'completed',
+      conclusion: 'failure',
+      output: { title: 'Approval failed' },
+    });
+  });
+
   it('refuses users without write access and explains on the check run', async () => {
     let output: Record<string, unknown> | undefined;
     const scope = nock(API);

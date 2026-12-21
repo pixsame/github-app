@@ -14,6 +14,8 @@ import {
   findManifestFiles,
   keepImagesAndManifests,
   listMatchingArtifacts,
+  MAX_DOWNLOAD_REDIRECTS,
+  type FetchLike,
 } from './artifacts.js';
 import { DEFAULT_CONFIG } from './config.js';
 import {
@@ -91,6 +93,82 @@ describe('listMatchingArtifacts', () => {
         expiresAt: null,
       },
     ]);
+  });
+});
+
+describe('downloadArtifactZip redirects', () => {
+  const zip = zipOf({ 'a.txt': 'hi' });
+  const redirectTo = (location: string): ReturnType<FetchLike> =>
+    Promise.resolve(
+      new Response(null, {
+        status: 302,
+        headers: { location },
+      }) as unknown as Awaited<ReturnType<FetchLike>>,
+    );
+
+  it('validates every hop, not just the first', async () => {
+    nock(API)
+      .get('/repos/o/r/actions/artifacts/9/zip')
+      .reply(302, '', { location: 'https://blob.example.test/9.zip' });
+    const seen: string[] = [];
+    const fetchImpl: FetchLike = (url, init) => {
+      seen.push(url);
+      expect(init?.redirect).toBe('manual');
+      return url.startsWith('https://blob.example.test')
+        ? redirectTo('http://127.0.0.1/internal')
+        : fetchZip(zip)(url);
+    };
+    await expect(
+      downloadArtifactZip(
+        octokit,
+        { owner: 'o', repo: 'r', artifactId: 9 },
+        path.join(await tmpDir(), 'a.zip'),
+        { maxBytes: 10_000, fetchImpl },
+      ),
+    ).rejects.toThrow(/not an allowed https URL/);
+    expect(seen).toEqual(['https://blob.example.test/9.zip']);
+  });
+
+  it('follows safe hops, resolving relative locations', async () => {
+    nock(API)
+      .get('/repos/o/r/actions/artifacts/9/zip')
+      .reply(302, '', { location: 'https://blob.example.test/9.zip' });
+    const seen: string[] = [];
+    const fetchImpl: FetchLike = (url) => {
+      seen.push(url);
+      return seen.length === 1 ? redirectTo('/second.zip') : fetchZip(zip)(url);
+    };
+    const dest = path.join(await tmpDir(), 'a.zip');
+    await downloadArtifactZip(
+      octokit,
+      { owner: 'o', repo: 'r', artifactId: 9 },
+      dest,
+      { maxBytes: 10_000, fetchImpl },
+    );
+    expect(seen).toEqual([
+      'https://blob.example.test/9.zip',
+      'https://blob.example.test/second.zip',
+    ]);
+  });
+
+  it('stops after the hop limit', async () => {
+    nock(API)
+      .get('/repos/o/r/actions/artifacts/9/zip')
+      .reply(302, '', { location: 'https://blob.example.test/9.zip' });
+    let calls = 0;
+    const fetchImpl: FetchLike = () => {
+      calls += 1;
+      return redirectTo('https://blob.example.test/again.zip');
+    };
+    await expect(
+      downloadArtifactZip(
+        octokit,
+        { owner: 'o', repo: 'r', artifactId: 9 },
+        path.join(await tmpDir(), 'a.zip'),
+        { maxBytes: 10_000, fetchImpl },
+      ),
+    ).rejects.toThrow(/too many times/);
+    expect(calls).toBe(MAX_DOWNLOAD_REDIRECTS + 1);
   });
 });
 
