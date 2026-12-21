@@ -9,6 +9,7 @@ import {
   oneLine,
 } from './approval-guard.js';
 import { renderTemplate } from './config.js';
+import { displayName } from './report.js';
 import {
   needsHuman,
   selectEntries,
@@ -31,6 +32,8 @@ export type ApproveRequest = RepoRef & {
   actor: Actor;
   commitMessage: string;
   runUrl: string;
+  /** `snapshotDirs` of the config: when not empty, baselines outside them are refused. */
+  snapshotDirs?: string[];
 };
 
 export type Skipped = { entry: MergedEntry; reason: string };
@@ -40,7 +43,10 @@ export type ApproveResult = {
   commitSha: string | null;
   approved: MergedEntry[];
   skipped: Skipped[];
+  /** Names that matched no screenshot. */
   unknown: string[];
+  /** Names that matched several screenshots; none of them was approved. */
+  ambiguous: string[];
   /** The branch moved since the report; nothing was committed. */
   staleHead?: string;
 };
@@ -58,14 +64,50 @@ export const gitBlobSha = (bytes: Buffer) =>
     .update(bytes)
     .digest('hex');
 
+/** A name for the commit message: one line that cannot read as a `Key: value` trailer when a template puts it at the start of a line. */
+const commitName = (name: string): string =>
+  oneLine(name).replace(/^([\w-]+)\s*:\s*/, '$1 - ');
+
+/** Case-folded, Unicode-normalised form under which two paths may alias on a case-insensitive or normalising file system. */
+export const pathKey = (path: string): string =>
+  path.normalize('NFC').toLowerCase();
+
+/**
+ * Selects by the full name shown in the report (`displayName`). A name that
+ * matches several entries (a bare name shared by several platforms) is
+ * ambiguous and selects none of them.
+ */
+export const selectByName = (
+  run: MergedRun,
+  names: string[],
+): { entries: MergedEntry[]; unknown: string[]; ambiguous: string[] } => {
+  const entries = new Set<MergedEntry>();
+  const unknown: string[] = [];
+  const ambiguous: string[] = [];
+  for (const name of names) {
+    const exact = run.entries.filter((e) => displayName(e, run) === name);
+    if (exact.length === 1) {
+      entries.add(exact[0] as MergedEntry);
+    } else if (exact.length > 1) {
+      ambiguous.push(name);
+    } else if (run.entries.some((e) => e.entry.name === name)) {
+      // the bare name of a screenshot that is shown with its platform
+      ambiguous.push(name);
+    } else {
+      unknown.push(name);
+    }
+  }
+  return { entries: [...entries], unknown, ambiguous };
+};
+
 export const renderCommitMessage = (
   template: string,
   vars: { count: number; names: string[]; user: string; run: string },
 ) =>
   renderTemplate(template, {
     count: vars.count,
-    // names come from the manifest: keep them on one line so they cannot add trailers
-    names: vars.names.map((name) => oneLine(name)).join(', '),
+    // names come from the manifest: one line, and never a `Key:` trailer lookalike
+    names: vars.names.map(commitName).join(', '),
     user: oneLine(vars.user),
     run: vars.run,
   });
@@ -139,12 +181,46 @@ export const approve = async (
         approved: [],
         skipped: [],
         unknown: [],
+        ambiguous: [],
         staleHead: headSha,
       };
     }
 
-    const { entries, unknown } = selectEntries(deps.run, req.selection);
+    const selected =
+      typeof req.selection === 'object' && 'names' in req.selection
+        ? selectByName(deps.run, req.selection.names)
+        : { ...selectEntries(deps.run, req.selection), ambiguous: [] };
+    const { unknown, ambiguous } = selected;
     const skipped: Skipped[] = [];
+    // the key hash is only 48 bits: never act on an entry whose hash another entry shares
+    const hashCount = new Map<string, number>();
+    for (const e of deps.run.entries) {
+      hashCount.set(e.keyHash, (hashCount.get(e.keyHash) ?? 0) + 1);
+    }
+    const entries: MergedEntry[] = [];
+    for (const e of selected.entries) {
+      if ((hashCount.get(e.keyHash) ?? 0) > 1) {
+        skipped.push({
+          entry: e,
+          reason:
+            'its key hash is shared with another screenshot of this run, so it cannot be told apart safely',
+        });
+      } else {
+        entries.push(e);
+      }
+    }
+    // a path below another selected path would need a file to be a directory
+    const selectedKeys = new Set(
+      entries.flatMap((e) =>
+        e.repoPaths.baseline ? [pathKey(e.repoPaths.baseline)] : [],
+      ),
+    );
+    const isNested = (path: string): boolean => {
+      const parts = pathKey(path).split('/');
+      return parts
+        .slice(1)
+        .some((_, i) => selectedKeys.has(parts.slice(0, i + 1).join('/')));
+    };
     const tree: { path: string; mode: '100644'; type: 'blob'; sha: string }[] =
       [];
     const approved: MergedEntry[] = [];
@@ -177,7 +253,7 @@ export const approve = async (
         continue;
       }
       const refusal =
-        checkEntryPaths(merged) ??
+        checkEntryPaths(merged, req.snapshotDirs) ??
         checkEntryBinding(merged, {
           repository: `${owner}/${repo}`,
           expectedHeadSha: req.expectedHeadSha,
@@ -194,7 +270,15 @@ export const approve = async (
         });
         continue;
       }
-      if (claimed.has(merged.repoPaths.baseline.toLowerCase())) {
+      if (isNested(merged.repoPaths.baseline)) {
+        skipped.push({
+          entry: merged,
+          reason:
+            'its path is below the baseline of another selected screenshot (a file cannot also be a directory)',
+        });
+        continue;
+      }
+      if (claimed.has(pathKey(merged.repoPaths.baseline))) {
         skipped.push({
           entry: merged,
           reason: 'another selected screenshot writes the same baseline',
@@ -250,12 +334,12 @@ export const approve = async (
         sha: blob.sha,
       });
       approved.push(merged);
-      claimed.add(merged.repoPaths.baseline.toLowerCase());
+      claimed.add(pathKey(merged.repoPaths.baseline));
       totalBytes += bytes.length;
     }
 
     if (tree.length === 0) {
-      return { commitSha: null, approved, skipped, unknown };
+      return { commitSha: null, approved, skipped, unknown, ambiguous };
     }
 
     const message = renderCommitMessage(req.commitMessage, {
@@ -305,6 +389,7 @@ export const approve = async (
         approved,
         skipped,
         unknown,
+        ambiguous,
       };
     } catch (error) {
       if (!isUnprocessable(error)) throw error;
@@ -316,6 +401,7 @@ export const approve = async (
           approved: [],
           skipped,
           unknown,
+          ambiguous,
           staleHead: headSha,
         };
       }
@@ -324,6 +410,7 @@ export const approve = async (
         approved,
         skipped,
         unknown,
+        ambiguous,
       };
     }
   });

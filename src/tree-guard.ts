@@ -33,6 +33,19 @@ const lookup = async (
   }
 };
 
+/** Type of the tree entry at `path` (as `ref` lists it in its parent directory), or `null` when the listing does not show it. */
+const entryType = async (
+  octokit: ProbotOctokit,
+  repoRef: RepoRef,
+  ref: string,
+  path: string,
+): Promise<string | null> => {
+  const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+  const listing = await lookup(octokit, repoRef, ref, parent);
+  if (!Array.isArray(listing)) return null;
+  return listing.find((item) => item.path === path)?.type ?? null;
+};
+
 /**
  * What a baseline write would hit at `ref`: an existing regular file (the
  * normal case), nothing, or something that must not be replaced (a symlink or
@@ -51,9 +64,23 @@ export const inspectPath = async (
     if (Array.isArray(data)) {
       return { state: 'blocked', reason: 'a directory is in its place' };
     }
-    return data.type === 'file'
-      ? { state: 'file', sha: data.sha }
-      : { state: 'blocked', reason: `a ${data.type} is in its place` };
+    if (data.type !== 'file') {
+      return { state: 'blocked', reason: `a ${data.type} is in its place` };
+    }
+    // For a symlink to a regular file the contents API answers with the
+    // *target* file, so `type: 'file'` proves nothing. A directory listing
+    // reports the entry itself, which tells a symlink (mode 120000) apart.
+    const kind = await entryType(octokit, repoRef, ref, path);
+    if (kind !== 'file') {
+      return {
+        state: 'blocked',
+        reason:
+          kind === 'symlink'
+            ? 'a symlink is in its place'
+            : 'it could not be confirmed to be a regular file',
+      };
+    }
+    return { state: 'file', sha: data.sha };
   }
   // missing: climb to the nearest existing ancestor, which must be a directory
   let dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';

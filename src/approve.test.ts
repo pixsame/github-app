@@ -1,7 +1,12 @@
 import nock from 'nock';
 import { ProbotOctokit } from 'probot';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { approve, gitBlobSha, renderCommitMessage } from './approve.js';
+import {
+  approve,
+  gitBlobSha,
+  renderCommitMessage,
+  selectByName,
+} from './approve.js';
 import { mergeManifests } from './manifest.js';
 import {
   API,
@@ -75,6 +80,9 @@ describe('approve', () => {
       .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
       .query({ ref: HEAD_SHA })
       .reply(200, { type: 'file', sha: 'old-blob' })
+      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+      .query({ ref: HEAD_SHA })
+      .reply(200, [{ type: 'file', path: BASELINE }])
       .post('/repos/o/r/git/blobs', {
         content: actual.toString('base64'),
         encoding: 'base64',
@@ -126,7 +134,10 @@ describe('approve', () => {
     nock(API)
       .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
       .query({ ref: HEAD_SHA })
-      .reply(200, { type: 'file', sha: gitBlobSha(actual) });
+      .reply(200, { type: 'file', sha: gitBlobSha(actual) })
+      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+      .query({ ref: HEAD_SHA })
+      .reply(200, [{ type: 'file', path: BASELINE }]);
 
     const result = await approve(octokit, request, {
       run: run(),
@@ -392,6 +403,9 @@ describe('approve', () => {
         .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
         .query({ ref: HEAD_SHA })
         .reply(200, { type: 'file', sha: 'old' })
+        .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+        .query({ ref: HEAD_SHA })
+        .reply(200, [{ type: 'file', path: BASELINE }])
         .post('/repos/o/r/git/blobs')
         .reply(201, { sha: 'b' })
         .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
@@ -432,6 +446,9 @@ describe('approve', () => {
         .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
         .query({ ref: HEAD_SHA })
         .reply(200, { type: 'file', sha: 'old' })
+        .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+        .query({ ref: HEAD_SHA })
+        .reply(200, [{ type: 'file', path: BASELINE }])
         .post('/repos/o/r/git/blobs')
         .reply(201, { sha: 'b' })
         .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
@@ -453,5 +470,244 @@ describe('approve', () => {
       expect(result.approved).toHaveLength(1);
       expect(result.skipped[0]?.reason).toMatch(/same baseline/);
     });
+  });
+});
+
+describe('approve selection and path safety', () => {
+  const at = (name: string, baseline: string, overrides = {}) =>
+    entry({
+      name,
+      images: {
+        baseline: { path: baseline },
+        actual: { path: `${baseline}.actual.png` },
+        diff: { path: null },
+      },
+      ...overrides,
+    });
+  const runOfEntries = (entries: ReturnType<typeof entry>[]) =>
+    mergeManifests([
+      {
+        artifactId: 9,
+        artifactName: 'test',
+        zipPath: 'm.json',
+        manifest: manifest(entries),
+      },
+    ]);
+  const mockCommit = (onTree?: (tree: { path: string }[]) => void) => {
+    nock(API)
+      .get(/\/contents\//)
+      .query(true)
+      .times(20)
+      .reply(404, {})
+      .post('/repos/o/r/git/blobs')
+      .times(5)
+      .reply(201, { sha: 'b' })
+      .get(`/repos/o/r/git/commits/${HEAD_SHA}`)
+      .reply(200, { tree: { sha: 't0' } })
+      .post('/repos/o/r/git/trees', (body) => {
+        onTree?.(body.tree);
+        return true;
+      })
+      .reply(201, { sha: 't1' })
+      .post('/repos/o/r/git/commits')
+      .reply(201, { sha: 'c1' })
+      .patch('/repos/o/r/git/refs/heads%2Ffeat%2Fx')
+      .reply(200, {});
+  };
+
+  describe('selectByName', () => {
+    const two = () =>
+      runOfEntries([
+        at('shot', 'a/shot.png', {
+          platform: { os: 'linux', arch: 'x64', browser: { name: 'chrome' } },
+        }),
+        at('shot', 'b/shot.png', {
+          platform: {
+            os: 'darwin',
+            arch: 'arm64',
+            browser: { name: 'chrome' },
+          },
+        }),
+        at('solo', 'c/solo.png'),
+      ]);
+
+    it('matches the full display name exactly', () => {
+      const run = two();
+      const picked = selectByName(run, ['shot (linux / chrome)', 'solo']);
+      expect(picked.entries.map((e) => e.repoPaths.baseline)).toEqual([
+        'a/shot.png',
+        'c/solo.png',
+      ]);
+      expect(picked.unknown).toEqual([]);
+      expect(picked.ambiguous).toEqual([]);
+    });
+
+    it('refuses a bare name shared by several platforms and reports unknown names', () => {
+      const picked = selectByName(two(), ['shot', 'nope', 'solo (linux)']);
+      expect(picked.entries).toEqual([]);
+      expect(picked.ambiguous).toEqual(['shot']);
+      expect(picked.unknown).toEqual(['nope', 'solo (linux)']);
+    });
+
+    it('refuses a name that is the display name of one entry and the plain name of another', () => {
+      const run = runOfEntries([
+        at('foo', 'a/foo.png', {
+          platform: { os: 'linux', arch: 'x64', browser: { name: 'chrome' } },
+        }),
+        at('foo', 'b/foo.png', {
+          platform: { os: 'darwin', arch: 'x64', browser: { name: 'chrome' } },
+        }),
+        at('foo (linux / chrome)', 'c/fake.png'),
+      ]);
+      const picked = selectByName(run, ['foo (linux / chrome)']);
+      expect(picked.entries).toEqual([]);
+      expect(picked.ambiguous).toEqual(['foo (linux / chrome)']);
+    });
+  });
+
+  it('reports ambiguous names without approving anything', async () => {
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    const run = runOfEntries([
+      at('shot', 'a/shot.png', {
+        platform: { os: 'linux', arch: 'x64', browser: { name: 'chrome' } },
+      }),
+      at('shot', 'b/shot.png', {
+        platform: { os: 'darwin', arch: 'x64', browser: { name: 'chrome' } },
+      }),
+    ]);
+    const result = await approve(
+      octokit,
+      { ...request, selection: { names: ['shot'] } },
+      { run, readActual: async () => png('x') },
+    );
+    expect(result.commitSha).toBeNull();
+    expect(result.ambiguous).toEqual(['shot']);
+    expect(result.approved).toEqual([]);
+  });
+
+  it('skips entries whose key hash collides with another entry of the run', async () => {
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    const run = runOfEntries([at('a', 'x/a.png'), at('b', 'x/b.png')]);
+    const [first, second] = run.entries;
+    must(second).keyHash = must(first).keyHash;
+    for (const selection of [
+      'all' as const,
+      { keyHashes: [must(first).keyHash] },
+    ]) {
+      ref().reply(200, { object: { sha: HEAD_SHA } });
+      const result = await approve(
+        octokit,
+        { ...request, selection },
+        { run, readActual: async () => png('x') },
+      );
+      expect(result.commitSha).toBeNull();
+      expect(result.approved).toEqual([]);
+      expect(result.skipped.map((s) => s.reason)).toEqual(
+        Array(2).fill(expect.stringMatching(/key hash is shared/)),
+      );
+    }
+  });
+
+  it('treats Unicode-normalisation and case variants of a path as one file', async () => {
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    mockCommit();
+    const run = runOfEntries([
+      at('a', 'shots/café.png'),
+      at('b', 'shots/Café.PNG', { variant: 'v2' }),
+    ]);
+    const result = await approve(octokit, request, {
+      run,
+      readActual: async () => png('x'),
+    });
+    expect(result.approved).toHaveLength(1);
+    expect(result.skipped[0]?.reason).toMatch(/same baseline/);
+  });
+
+  it('rejects a path below another selected path up front', async () => {
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    let paths: string[] = [];
+    mockCommit((tree) => {
+      paths = tree.map((t) => t.path);
+    });
+    const run = runOfEntries([
+      at('file', 'x/a.png'),
+      at('dir', 'X/A.png/b.png', { variant: 'v2' }),
+    ]);
+    const result = await approve(octokit, request, {
+      run,
+      readActual: async () => png('x'),
+    });
+    expect(paths).toEqual(['x/a.png']);
+    expect(result.skipped).toHaveLength(1);
+    expect(result.skipped[0]?.reason).toMatch(
+      /file cannot also be a directory/,
+    );
+  });
+
+  it('refuses baselines outside the configured snapshotDirs and makes no write call', async () => {
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    const result = await approve(
+      octokit,
+      { ...request, snapshotDirs: ['somewhere/else'] },
+      { run: run(), readActual: async () => png('x') },
+    );
+    expect(result.commitSha).toBeNull();
+    expect(result.skipped[0]?.reason).toMatch(/snapshotDirs/);
+  });
+
+  it('refuses a symlink to a regular file at the baseline path', async () => {
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    nock(API)
+      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE)}`)
+      .query({ ref: HEAD_SHA })
+      .reply(200, { type: 'file', sha: 'target' })
+      .get(`/repos/o/r/contents/${encodeURIComponent(BASELINE_DIR)}`)
+      .query({ ref: HEAD_SHA })
+      .reply(200, [{ type: 'symlink', path: BASELINE }]);
+    const result = await approve(octokit, request, {
+      run: run(),
+      readActual: async () => png('x'),
+    });
+    expect(result.commitSha).toBeNull();
+    expect(result.skipped[0]?.reason).toMatch(/symlink/);
+  });
+
+  it('refuses an image with a PNG signature but no valid structure', async () => {
+    ref().reply(200, { object: { sha: HEAD_SHA } });
+    const result = await approve(octokit, request, {
+      run: run(),
+      readActual: async () =>
+        Buffer.concat([
+          Buffer.from('89504e470d0a1a0a', 'hex'),
+          Buffer.alloc(100),
+        ]),
+    });
+    expect(result.commitSha).toBeNull();
+    expect(result.skipped[0]?.reason).toMatch(/header/);
+  });
+});
+
+describe('renderCommitMessage trailers', () => {
+  it('never lets a name at the start of a line read as a trailer', () => {
+    const message = renderCommitMessage(
+      'approve\n\n{names}\nCo-authored-by: {user} <u@x>',
+      {
+        count: 1,
+        names: ['Co-authored-by: Victim <v@example.com>'],
+        user: 'alice',
+        run: 'r',
+      },
+    );
+    const lines = message.split('\n');
+    expect(lines[2]).toBe('Co-authored-by - Victim <v@example.com>');
+    expect(lines.filter((l) => /^Co-authored-by\s*:/i.test(l))).toHaveLength(1);
+    expect(
+      renderCommitMessage('{names}', {
+        count: 1,
+        names: ['Signed-off-by :x\nSigned-off-by: y'],
+        user: 'a',
+        run: 'r',
+      }),
+    ).toBe('Signed-off-by - x Signed-off-by: y');
   });
 });

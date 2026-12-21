@@ -109,6 +109,10 @@ export const displayName = (entry: MergedEntry, run: MergedRun) => {
     : entry.entry.name;
 };
 
+/** The repository path an approval would overwrite, so a reviewer sees where the new baseline goes. */
+const baselineTarget = (entry: MergedEntry) =>
+  entry.repoPaths.baseline ? code(entry.repoPaths.baseline) : '–';
+
 const statusCell = (entry: MergedEntry, ctx: ReportContext) => {
   const approval = ctx.approved?.[entry.keyHash];
   if (approval) {
@@ -167,6 +171,28 @@ const notes = (ctx: ReportContext) => {
       );
     }
   }
+  const unapproved = ctx.run.needsHuman.filter(
+    (e) => !ctx.approved?.[e.keyHash] && !e.unapprovableReason,
+  );
+  const listed = (entries: MergedEntry[]) =>
+    `${entries
+      .slice(0, 5)
+      .map((e) => code(displayName(e, ctx.run)))
+      .join(
+        ', ',
+      )}${entries.length > 5 ? `, and ${entries.length - 5} more` : ''}`;
+  const withoutCi = unapproved.filter((e) => !e.source.manifest.ci);
+  if (withoutCi.length) {
+    lines.push(
+      `${listed(withoutCi)}: the manifest has no \`ci\` block, so it is not bound to this run by the manifest; it is bound by the run check.`,
+    );
+  }
+  const withoutHash = unapproved.filter((e) => !e.entry.hashes?.actual);
+  if (withoutHash.length) {
+    lines.push(
+      `${listed(withoutHash)}: the manifest has no \`hashes.actual\`, so the image is not verified against a manifest hash (only checked to be a well-formed PNG).`,
+    );
+  }
   if (ctx.pr.isFork) {
     lines.push(
       'This pull request comes from a fork, so the app cannot push approved baselines to it. Copy the `.actual.png` files over the baselines locally instead.',
@@ -200,10 +226,10 @@ export const renderCheckSummary = (
     .filter((e) => e.entry.status !== 'passed')
     .map(
       (e) =>
-        `| ${escapeCell(code(displayName(e, ctx.run)))} | ${testCell(e)} | ${statusCell(e, ctx)} | ${percent(e.entry.comparison.diffRatio)} / ${percent(e.entry.comparison.threshold)} | ${mdText(platformLabel(e.entry) || '–', 120)} |`,
+        `| ${escapeCell(code(displayName(e, ctx.run)))} | ${testCell(e)} | ${statusCell(e, ctx)} | ${percent(e.entry.comparison.diffRatio)} / ${percent(e.entry.comparison.threshold)} | ${mdText(platformLabel(e.entry) || '–', 120)} | ${escapeCell(baselineTarget(e))} |`,
     );
   const table = rows.length
-    ? `| screenshot | test | status | diff / threshold | platform |\n| --- | --- | --- | --- | --- |\n${rows.join('\n')}`
+    ? `| screenshot | test | status | diff / threshold | platform | baseline file |\n| --- | --- | --- | --- | --- | --- |\n${rows.join('\n')}`
     : 'Every comparison passed.';
   const summary = `[Run](${ctx.runUrl})${runner(ctx)} · commit ${ctx.headSha.slice(0, 7)}\n\n${table}\n${notes(ctx)}${footer(ctx)}`;
   const text = ctx.run.needsHuman.length
@@ -228,7 +254,7 @@ export const renderPerImageCheck = (
         .map((k) => `**${k}**\n\n![${k}](${urls[k as keyof ImageUrls]})`)
         .join('\n\n')
     : '';
-  const summary = `${testCell(entry).replace('<br>', ' › ')}\n\n${mdText(entry.entry.message, 1000)}\n\n${images}`;
+  const summary = `${testCell(entry).replace('<br>', ' › ')}\n\nbaseline file: ${baselineTarget(entry)}\n\n${mdText(entry.entry.message, 1000)}\n\n${images}`;
   return { title, summary };
 };
 
@@ -267,6 +293,8 @@ export const renderComment = (ctx: ReportContext): string => {
       '',
       `${testCell(entry).replace('<br>', ' › ')} · diff ${percent(entry.entry.comparison.diffRatio)}, threshold ${percent(entry.entry.comparison.threshold)}${platformLabel(entry.entry) ? ` · ${mdText(platformLabel(entry.entry), 120)}` : ''}`,
       '',
+      `baseline file: ${baselineTarget(entry)}`,
+      '',
       thumbnails(entry, ctx.images(entry)),
       '',
     );
@@ -277,7 +305,7 @@ export const renderComment = (ctx: ReportContext): string => {
       '',
       ...rest.map(
         (e) =>
-          `- ${code(displayName(e, ctx.run))} · ${statusCell(e, ctx)} · diff ${percent(e.entry.comparison.diffRatio)}`,
+          `- ${code(displayName(e, ctx.run))} · ${statusCell(e, ctx)} · diff ${percent(e.entry.comparison.diffRatio)} · ${baselineTarget(e)}`,
       ),
       '',
       '</details>',

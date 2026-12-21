@@ -266,3 +266,46 @@ describe('extra notes', () => {
     expect(renderComment(ctx)).toContain('was not approved');
   });
 });
+
+describe('baseline target and binding notes', () => {
+  it('shows the destination baseline path next to each entry that needs approval', () => {
+    const ctx = ctxFor([entry()]);
+    const path = 'cypress/e2e/__image_snapshots__/home_#0.png';
+    expect(renderComment(ctx)).toContain(`baseline file: \`${path}\``);
+    expect(renderCheckSummary(ctx).summary).toContain(`\`${path}\``);
+    expect(
+      renderPerImageCheck(must(ctx.run.entries[0]), ctx).summary,
+    ).toContain(`baseline file: \`${path}\``);
+  });
+
+  it('says when a manifest has no ci block or no actual hash', () => {
+    const plain = ctxFor([entry()]);
+    const summary = renderCheckSummary(plain).summary;
+    expect(summary).toContain('no `hashes.actual`');
+    expect(summary).not.toMatch(/security/i);
+  });
+
+  it('stays quiet when the manifest carries both', () => {
+    const bound = ctxFor([
+      entry({ hashes: { actual: 'a'.repeat(64) } } as never),
+    ]);
+    const summary = renderCheckSummary(bound).summary;
+    expect(summary).not.toContain('no `ci` block');
+    expect(summary).not.toContain('no `hashes.actual`');
+  });
+
+  it('notes a manifest without a ci block', () => {
+    const run = mergeManifests([
+      {
+        artifactId: 9,
+        artifactName: 'test',
+        zipPath: 'm.json',
+        manifest: manifest([entry()], { ci: null }),
+      },
+    ]);
+    const summary = renderCheckSummary(ctxFor([entry()], { run })).summary;
+    expect(summary).toContain('no `ci` block');
+    expect(summary).toContain('not bound to this run by the manifest');
+    expect(summary).toContain('bound by the run check');
+  });
+});

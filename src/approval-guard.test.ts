@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   APPROVAL_LIMITS,
@@ -6,6 +7,9 @@ import {
   checkEntryBinding,
   checkEntryPaths,
   checkImageBytes,
+  checkPngStructure,
+  checkSnapshotDirs,
+  MAX_PNG_DIMENSION,
   oneLine,
 } from './approval-guard.js';
 import { mergeManifests, type MergedEntry } from './manifest.js';
@@ -172,6 +176,97 @@ describe('checkImageBytes', () => {
       Buffer.alloc(APPROVAL_LIMITS.maxFileBytes),
     ]);
     expect(checkImageBytes(big)).toMatch(/too large/);
+  });
+});
+
+describe('checkPngStructure', () => {
+  const withIhdr = (patch: (b: Buffer) => void) => {
+    const bytes = Buffer.from(png('x'));
+    patch(bytes);
+    return bytes;
+  };
+  const refit = (bytes: Buffer) => {
+    // recompute the IHDR CRC after editing its fields
+    bytes.writeUInt32BE(crc32(bytes.subarray(12, 29)), 29);
+    return bytes;
+  };
+
+  it('accepts a well-formed PNG', () => {
+    expect(checkPngStructure(png('ok', 1, 1))).toBeNull();
+    expect(checkPngStructure(png('ok', MAX_PNG_DIMENSION, 5))).toBeNull();
+  });
+
+  it('refuses a bare signature, a wrong IHDR and a bad IHDR checksum', () => {
+    expect(checkPngStructure(Buffer.from('89504e470d0a1a0a', 'hex'))).toMatch(
+      /not a PNG/,
+    );
+    expect(
+      checkPngStructure(
+        Buffer.concat([
+          Buffer.from('89504e470d0a1a0a', 'hex'),
+          Buffer.from('this is not a png at all, only its signature'),
+        ]),
+      ),
+    ).toMatch(/header/);
+    expect(checkPngStructure(withIhdr((b) => b.writeUInt32BE(12, 8)))).toMatch(
+      /header/,
+    );
+    expect(
+      checkPngStructure(withIhdr((b) => b.write('IHDX', 12, 'latin1'))),
+    ).toMatch(/header/);
+    expect(checkPngStructure(withIhdr((b) => (b[16] = 99)))).toMatch(/header/);
+  });
+
+  it('refuses zero and absurd dimensions', () => {
+    expect(
+      checkPngStructure(refit(withIhdr((b) => b.writeUInt32BE(0, 16)))),
+    ).toMatch(/size \(0x10\)/);
+    expect(
+      checkPngStructure(refit(withIhdr((b) => b.writeUInt32BE(0, 20)))),
+    ).toMatch(/size/);
+    expect(checkPngStructure(png('x', MAX_PNG_DIMENSION + 1, 1))).toMatch(
+      /size/,
+    );
+    expect(checkPngStructure(png('x', 1, 2 ** 31))).toMatch(/size/);
+  });
+
+  it('refuses a file cut off before IEND or with a garbled end', () => {
+    const bytes = png('x');
+    expect(checkPngStructure(bytes.subarray(0, bytes.length - 12))).toMatch(
+      /truncated/,
+    );
+    expect(
+      checkPngStructure(Buffer.concat([bytes, Buffer.from('trailing')])),
+    ).toMatch(/truncated/);
+    expect(
+      checkPngStructure(withIhdr((b) => b.writeUInt8(0, b.length - 1))),
+    ).toMatch(/truncated/);
+  });
+});
+
+describe('checkSnapshotDirs', () => {
+  it('has no restriction by default', () => {
+    expect(checkSnapshotDirs('any/where.png', [])).toBeNull();
+  });
+
+  it('allows paths below a configured directory only (segment aligned)', () => {
+    const dirs = ['cypress/e2e/', './src/shots'];
+    expect(checkSnapshotDirs('cypress/e2e/a/b.png', dirs)).toBeNull();
+    expect(checkSnapshotDirs('src/shots/b.png', dirs)).toBeNull();
+    expect(checkSnapshotDirs('cypress/e2e2/b.png', dirs)).toMatch(
+      /snapshotDirs/,
+    );
+    expect(checkSnapshotDirs('docs/logo.png', dirs)).toMatch(/snapshotDirs/);
+    expect(checkSnapshotDirs('CYPRESS/e2e/b.png', dirs)).toMatch(
+      /snapshotDirs/,
+    );
+  });
+
+  it('is applied by checkEntryPaths', () => {
+    expect(checkEntryPaths(merged('shots/home.png'), ['shots'])).toBeNull();
+    expect(checkEntryPaths(merged('shots/home.png'), ['other'])).toMatch(
+      /snapshotDirs/,
+    );
   });
 });
 

@@ -34,6 +34,7 @@ The app is runner-agnostic: it reads the manifest through [`@pixsame/manifest`](
    manifestGlob: '**/*visual-regression-manifest*.json' # picomatch, matched against paths inside the artifact zip
    projectRoot: '' # Cypress project dir inside the repo, for manifests without ci.workspace (monorepos)
    commentCommand: approve-visuals # /approve-visuals [names…]; /pixsame approve [names…] and /regenerate-visuals are always accepted too
+   snapshotDirs: [] # optional allow-list of directories baselines may be written to, e.g. ['cypress/e2e']; empty = no restriction
    perImageChecks: 10 # check runs with an "Approve" button per failed screenshot, 0 disables
    images: true # false: text-only report, no screenshots are served by the app
    imageTtlDays: 14 # lifetime of image links (the server caps it)

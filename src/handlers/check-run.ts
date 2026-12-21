@@ -172,6 +172,7 @@ export const handleCheckRun = async (
       actor: { login: actor.login, id: actor.id },
       commitMessage: config.commitMessage,
       runUrl,
+      snapshotDirs: config.snapshotDirs,
     },
     { run: loaded.run, readActual: (entry) => readActualImage(loaded, entry) },
   ).catch(async (error: unknown) => {

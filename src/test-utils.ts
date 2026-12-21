@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import {
   getManifestFileName,
   type Manifest,
@@ -59,12 +60,32 @@ export const createTestProbot = async (app: ApplicationFunction) => {
   return probot;
 };
 
-/** A PNG-looking buffer; the app never decodes pixels, only bytes and sizes matter. */
-export const png = (label: string) =>
-  Buffer.concat([
+const pngChunk = (type: string, data: Buffer): Buffer => {
+  const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  body.copy(out, 4);
+  out.writeUInt32BE(crc32(body), 8 + data.length);
+  return out;
+};
+
+/**
+ * A structurally valid PNG (signature, IHDR, a text chunk carrying `label`,
+ * IEND) without real pixel data; the app only reads headers and sizes.
+ */
+export const png = (label: string, width = 10, height = 10) => {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
     Buffer.from('89504e470d0a1a0a', 'hex'),
-    Buffer.from(label, 'utf8'),
+    pngChunk('IHDR', ihdr),
+    pngChunk('tEXt', Buffer.from(`label\0${label}`, 'utf8')),
+    pngChunk('IEND', Buffer.alloc(0)),
   ]);
+};
 
 export const zipOf = (files: Record<string, Buffer | string>): Buffer =>
   Buffer.from(

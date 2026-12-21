@@ -26,6 +26,27 @@ export const configSchema = z.strictObject({
     .string()
     .regex(/^[a-z0-9][a-z0-9-]*$/i)
     .default('approve-visuals'),
+  /**
+   * Optional allow-list of repository directories baselines may be written to
+   * (e.g. `cypress/e2e`); a baseline below none of them is never approved from
+   * here. Empty (default) = no restriction beyond the built-in path rules.
+   */
+  snapshotDirs: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(512)
+        .refine(
+          (dir) => !dir.includes('\\') && !/(^|\/)\.\.?(\/|$)/.test(dir),
+          {
+            message:
+              'must be a plain relative directory without `.` or `..` segments',
+          },
+        ),
+    )
+    .max(50)
+    .default([]),
   /** How many failed screenshots get their own check run with an "Approve" button; `0` disables them. */
   perImageChecks: z.number().int().min(0).max(50).default(10),
   /** `false` turns the report text-only (no screenshots are served from this server). */

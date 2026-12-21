@@ -169,6 +169,7 @@ export const handleIssueComment = async (
       actor: { login: actor.login, id: actor.id },
       commitMessage: config.commitMessage,
       runUrl,
+      snapshotDirs: config.snapshotDirs,
     },
     { run: loaded.run, readActual: (entry) => readActualImage(loaded, entry) },
   );
@@ -194,6 +195,11 @@ export const handleIssueComment = async (
     } else {
       problems.push(`${code(entry.entry.name)}: ${mdText(reason, 300)}`);
     }
+  }
+  for (const name of result.ambiguous) {
+    problems.push(
+      `${code(name)}: matches several screenshots, nothing was approved for it; use the full name as shown in the report (for example \`name (linux / chrome)\`)`,
+    );
   }
   for (const name of result.unknown) {
     problems.push(`${code(name)}: no such screenshot in this run`);

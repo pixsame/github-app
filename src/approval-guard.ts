@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import type { MergedEntry } from './manifest.js';
 
 /**
@@ -77,11 +78,42 @@ export const checkBaselinePath = (path: string | null): string | null => {
  * (must not climb with `..`, so the file stays inside the project directory)
  * and the repository-relative one derived from it.
  */
-export const checkEntryPaths = (merged: MergedEntry): string | null =>
+export const checkEntryPaths = (
+  merged: MergedEntry,
+  snapshotDirs: readonly string[] = [],
+): string | null =>
   checkBaselinePath(merged.entry.images.baseline.path) ??
-  checkBaselinePath(merged.repoPaths.baseline);
+  checkBaselinePath(merged.repoPaths.baseline) ??
+  checkSnapshotDirs(merged.repoPaths.baseline, snapshotDirs);
 
-/** Why the manifest is not bound to this run, or `null`. Only checked when the manifest says so. */
+/** Repository-relative directory without leading `./` or surrounding slashes. */
+export const normalizeDir = (dir: string): string =>
+  dir.replace(/^(\.\/)+/, '').replace(/^\/+|\/+$/g, '');
+
+/**
+ * With `snapshotDirs` configured, a baseline must live below one of them
+ * (segment-aligned, case-sensitive prefix). No directories = no restriction.
+ */
+export const checkSnapshotDirs = (
+  path: string | null,
+  snapshotDirs: readonly string[],
+): string | null => {
+  if (snapshotDirs.length === 0 || !path) return null;
+  const inside = snapshotDirs.some((dir) => {
+    const prefix = normalizeDir(dir);
+    return prefix === '' || path.startsWith(`${prefix}/`);
+  });
+  return inside
+    ? null
+    : 'the baseline path is outside the configured `snapshotDirs`';
+};
+
+/**
+ * Why the manifest is not bound to this run, or `null`. The `ci` block is
+ * written by whoever produced the artifact, so this is a consistency check
+ * against mix-ups, not a security control; it is only run when the manifest has
+ * a `ci` block. What actually ties an approval to a run is the run check.
+ */
 export const checkEntryBinding = (
   merged: MergedEntry,
   expected: {
@@ -109,6 +141,54 @@ export const checkEntryBinding = (
   return null;
 };
 
+/** Largest width or height accepted for a baseline. */
+export const MAX_PNG_DIMENSION = 32_768;
+
+const NOT_A_PNG = 'the image is not a PNG file';
+
+/**
+ * Decodes just enough of the PNG to tell a real image from a file with a PNG
+ * signature: the first chunk must be a well-formed `IHDR` (length 13, valid
+ * CRC) with sane dimensions, and the file must end with a well-formed `IEND`.
+ * Pixel data is not decoded.
+ */
+export const checkPngStructure = (bytes: Buffer): string | null => {
+  const IHDR_END = PNG_SIGNATURE.length + 8 + 13 + 4;
+  if (
+    bytes.length < IHDR_END + 12 ||
+    !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
+  ) {
+    return NOT_A_PNG;
+  }
+  const at = PNG_SIGNATURE.length;
+  if (
+    bytes.readUInt32BE(at) !== 13 ||
+    bytes.toString('latin1', at + 4, at + 8) !== 'IHDR' ||
+    crc32(bytes.subarray(at + 4, at + 8 + 13)) !== bytes.readUInt32BE(at + 21)
+  ) {
+    return 'the image has no valid PNG header';
+  }
+  const width = bytes.readUInt32BE(at + 8);
+  const height = bytes.readUInt32BE(at + 12);
+  if (
+    width < 1 ||
+    height < 1 ||
+    width > MAX_PNG_DIMENSION ||
+    height > MAX_PNG_DIMENSION
+  ) {
+    return `the image has an unreasonable size (${width}x${height})`;
+  }
+  const end = bytes.subarray(bytes.length - 12);
+  if (
+    end.readUInt32BE(0) !== 0 ||
+    end.toString('latin1', 4, 8) !== 'IEND' ||
+    crc32(end.subarray(4, 8)) !== end.readUInt32BE(8)
+  ) {
+    return 'the image is truncated (no PNG end marker)';
+  }
+  return null;
+};
+
 /** Why `bytes` may not be committed as a baseline, or `null`. */
 export const checkImageBytes = (
   bytes: Buffer,
@@ -117,12 +197,8 @@ export const checkImageBytes = (
   if (bytes.length > APPROVAL_LIMITS.maxFileBytes) {
     return 'the image is too large';
   }
-  if (
-    bytes.length < PNG_SIGNATURE.length ||
-    !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
-  ) {
-    return 'the image is not a PNG file';
-  }
+  const broken = checkPngStructure(bytes);
+  if (broken) return broken;
   if (expectedSha256) {
     const actual = createHash('sha256').update(bytes).digest('hex');
     if (actual !== expectedSha256.toLowerCase()) {

@@ -20,6 +20,7 @@ const contents = (path: string) =>
 describe('inspectPath', () => {
   it('reports a regular file with its blob sha', async () => {
     contents('a/b.png').reply(200, { type: 'file', sha: 'abc' });
+    contents('a').reply(200, [{ type: 'file', path: 'a/b.png' }]);
     expect(await inspectPath(octokit, repo, 'h', 'a/b.png')).toEqual({
       state: 'file',
       sha: 'abc',
@@ -36,6 +37,36 @@ describe('inspectPath', () => {
       });
     },
   );
+
+  it('blocks a symlink to a regular file, which the contents API reports as the target file', async () => {
+    contents('a/b.png').reply(200, { type: 'file', sha: 'target-blob' });
+    contents('a').reply(200, [{ type: 'symlink', path: 'a/b.png' }]);
+    expect(await inspectPath(octokit, repo, 'h', 'a/b.png')).toEqual({
+      state: 'blocked',
+      reason: 'a symlink is in its place',
+    });
+  });
+
+  it('blocks a file the parent listing does not show', async () => {
+    contents('a/b.png').reply(200, { type: 'file', sha: 'abc' });
+    contents('a').reply(200, [{ type: 'file', path: 'a/other.png' }]);
+    expect(await inspectPath(octokit, repo, 'h', 'a/b.png')).toMatchObject({
+      state: 'blocked',
+      reason: expect.stringContaining('could not be confirmed'),
+    });
+  });
+
+  it('confirms a root-level file through the root listing', async () => {
+    contents('b.png').reply(200, { type: 'file', sha: 'abc' });
+    nock(API)
+      .get('/repos/o/r/contents')
+      .query(true)
+      .reply(200, [{ type: 'file', path: 'b.png' }]);
+    expect(await inspectPath(octokit, repo, 'h', 'b.png')).toEqual({
+      state: 'file',
+      sha: 'abc',
+    });
+  });
 
   it('blocks a directory in its place', async () => {
     contents('a/b.png').reply(200, [{ type: 'file' }]);
