@@ -183,7 +183,9 @@ export const unfamiliarKeyHashes = async (
     if (
       !path ||
       merged.unapprovableReason ||
-      !needsHuman(merged.entry.status)
+      !needsHuman(merged.entry.status) ||
+      // refused by the path rules whatever the person picks: not a location to look at
+      checkEntryPaths(merged, snapshotDirs ?? [])
     ) {
       continue;
     }

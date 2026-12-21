@@ -826,6 +826,42 @@ describe('unfamiliarKeyHashes', () => {
         .map((e) => e.repoPaths.baseline),
     ).toEqual(['fresh/new.png']);
   });
+
+  it('leaves out what the path rules refuse anyway, so the report does not invite approving it by name', async () => {
+    mockRepoTree({ 'shots/old.png': '100644' });
+    const merged = mergeManifests([
+      {
+        artifactId: 9,
+        artifactName: 'test',
+        zipPath: 'm.json',
+        manifest: manifest(
+          ['.github/new.png', 'fresh/con.png', 'fresh/new.png'].map((p, i) =>
+            entry({
+              name: `s${i}`,
+              images: {
+                baseline: { path: p },
+                actual: { path: `${p}.actual.png` },
+                diff: { path: null },
+              },
+            }),
+          ),
+          { projectDir: '' },
+        ),
+      },
+    ]);
+    const flagged = await unfamiliarKeyHashes(
+      octokit,
+      { owner: 'o', repo: 'r' },
+      HEAD_SHA,
+      merged.entries,
+      [],
+    );
+    expect(
+      merged.entries
+        .filter((e) => flagged.has(e.keyHash))
+        .map((e) => e.repoPaths.baseline),
+    ).toEqual(['fresh/new.png']);
+  });
 });
 
 describe('renderCommitMessage trailers', () => {
