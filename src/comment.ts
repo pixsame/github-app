@@ -2,19 +2,25 @@ import type { ProbotOctokit } from 'probot';
 
 export type RepoRef = { owner: string; repo: string };
 
-/** Creates or edits the app's single report comment on a PR, found by `marker`. */
+/**
+ * Creates or edits the app's single report comment on a PR, found by `marker`.
+ * Only a comment made through this very app (`appId`) is ever edited; anyone
+ * else's comment carrying the marker is ignored and a new one is created.
+ */
 export const upsertComment = async (
   octokit: ProbotOctokit,
   { owner, repo }: RepoRef,
   prNumber: number,
   marker: string,
   body: string,
+  appId: number | undefined,
 ): Promise<{ id: number; created: boolean }> => {
   const existing = await findComment(
     octokit,
     { owner, repo },
     prNumber,
     marker,
+    appId,
   );
   if (existing) {
     await octokit.rest.issues.updateComment({
@@ -34,17 +40,29 @@ export const upsertComment = async (
   return { id: data.id, created: true };
 };
 
-/** A comment written by a GitHub App (bot user, created through an app), not by a person who copied the marker. */
-export const isAppComment = (
+/**
+ * The app id is `APP_ID`; GitHub sets `performed_via_github_app.id` of a
+ * comment to the id of the app that made it, which a user cannot forge.
+ */
+export const parseAppId = (value: string | undefined): number | undefined => {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : undefined;
+};
+
+/** A comment made through this app (`appId`), not by a person, another bot or another app that copied the marker. */
+export const isOwnAppComment = (
   user: { type?: string } | null | undefined,
-  viaApp: unknown,
-): boolean => user?.type === 'Bot' && Boolean(viaApp);
+  viaApp: { id?: number } | null | undefined,
+  appId: number | undefined,
+): boolean =>
+  appId !== undefined && user?.type === 'Bot' && viaApp?.id === appId;
 
 export const findComment = async (
   octokit: ProbotOctokit,
   { owner, repo }: RepoRef,
   prNumber: number,
   marker: string,
+  appId: number | undefined,
 ): Promise<{ id: number; body: string } | null> => {
   const comments = await octokit.paginate(octokit.rest.issues.listComments, {
     owner,
@@ -52,10 +70,10 @@ export const findComment = async (
     issue_number: prNumber,
     per_page: 100,
   });
-  // anyone can write the marker text into a comment; only an app's own comment is the report
+  // anyone can write the marker text into a comment; only this app's own comment is the report
   const mine = comments.find(
     (c) =>
-      isAppComment(c.user, c.performed_via_github_app) &&
+      isOwnAppComment(c.user, c.performed_via_github_app, appId) &&
       c.body?.includes(marker),
   );
   return mine ? { id: mine.id, body: mine.body ?? '' } : null;

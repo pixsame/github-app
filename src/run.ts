@@ -38,6 +38,8 @@ export type RunLocator = {
   runId: number;
   attempt: number;
   headSha: string;
+  /** When set, only these artifacts of the run are used (the ones a report was made from). */
+  artifactIds?: number[];
 };
 
 type CachedArtifact = {
@@ -211,13 +213,16 @@ export const loadRun = async (
   deps: LoadRunDeps = {},
 ): Promise<LoadedRun | EmptyRun> => {
   const warnings: string[] = [];
-  const all = await listMatchingArtifacts(
+  const listed = await listMatchingArtifacts(
     octokit,
     loc.owner,
     loc.repo,
     loc.runId,
     config.artifacts,
   );
+  const all = loc.artifactIds
+    ? listed.filter((a) => loc.artifactIds?.includes(a.id))
+    : listed;
   const expiredArtifacts = all.filter((a) => a.expired);
   const live = all.filter((a) => !a.expired);
   if (live.length === 0) {

@@ -11,20 +11,32 @@ import { codeText, mdText } from './text.js';
 
 export const MARKER_PREFIX = '<!-- pixsame-github-app:report';
 
-export type MarkerState = { runId: number; attempt: number; sha: string };
+/**
+ * `artifacts` are the ids of the workflow artifacts the report was made from.
+ * The API does not say which run attempt an artifact belongs to, so an
+ * approval only ever reads exactly these artifacts.
+ */
+export type MarkerState = {
+  runId: number;
+  attempt: number;
+  sha: string;
+  artifacts?: number[];
+};
 
-export const renderMarker = ({ runId, attempt, sha }: MarkerState) =>
-  `${MARKER_PREFIX} run=${runId} attempt=${attempt} sha=${sha} -->`;
+export const renderMarker = ({ runId, attempt, sha, artifacts }: MarkerState) =>
+  `${MARKER_PREFIX} run=${runId} attempt=${attempt} sha=${sha}${artifacts ? ` artifacts=${artifacts.join(',')}` : ''} -->`;
 
 export const parseMarker = (body: string): MarkerState | null => {
   const match = body.match(
-    /<!-- pixsame-github-app:report run=(\d+) attempt=(\d+) sha=([0-9a-f]{7,40}) -->/,
+    /<!-- pixsame-github-app:report run=(\d+) attempt=(\d+) sha=([0-9a-f]{7,40})(?: artifacts=(\d+(?:,\d+)*)?)? -->/,
   );
   if (!match) return null;
   return {
     runId: Number(match[1]),
     attempt: Number(match[2]),
     sha: match[3] as string,
+    artifacts:
+      match[4] === undefined ? undefined : match[4].split(',').map(Number),
   };
 };
 
@@ -38,6 +50,8 @@ export type ReportContext = {
   runId: number;
   attempt: number;
   headSha: string;
+  /** Ids of the artifacts the run was loaded from; recorded in the marker. */
+  artifactIds?: number[];
   pr: PrInfo;
   config: Config;
   /** Signed image links for an entry, `null` when images are off or missing. */
@@ -233,6 +247,7 @@ export const renderComment = (ctx: ReportContext): string => {
     runId: ctx.runId,
     attempt: ctx.attempt,
     sha: ctx.headSha,
+    artifacts: ctx.artifactIds,
   });
   const lines: string[] = [
     marker,

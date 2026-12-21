@@ -190,6 +190,25 @@ describe('truncate', () => {
   });
 });
 
+describe('marker artifacts', () => {
+  it('round-trips the artifact ids and stays compatible with old markers', () => {
+    const marker = renderMarker({
+      runId: 555,
+      attempt: 2,
+      sha: HEAD_SHA,
+      artifacts: [9, 10],
+    });
+    expect(parseMarker(marker)).toEqual({
+      runId: 555,
+      attempt: 2,
+      sha: HEAD_SHA,
+      artifacts: [9, 10],
+    });
+    const old = `<!-- pixsame-github-app:report run=555 attempt=1 sha=${HEAD_SHA} -->`;
+    expect(parseMarker(old)?.artifacts).toBeUndefined();
+  });
+});
+
 describe('manifest-controlled text', () => {
   const hostile = entry({
     name: 'x`\n## fake\n`',

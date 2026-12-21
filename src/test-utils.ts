@@ -290,6 +290,8 @@ export const issueCommentPayload = (
 /** The workflow run as the API returns it, bound to the default PR (`o/r`, branch `feat/x`). */
 export const workflowRunData = (overrides: Record<string, unknown> = {}) => ({
   id: 555,
+  run_attempt: 1,
+  status: 'completed',
   head_sha: HEAD_SHA,
   head_branch: 'feat/x',
   event: 'pull_request',

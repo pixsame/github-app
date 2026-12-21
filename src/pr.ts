@@ -8,12 +8,15 @@ export type PrInfo = {
   headRepo: string | null;
   baseRepo: string;
   isFork: boolean;
+  /** The pull request is open (approvals are refused otherwise). */
+  isOpen: boolean;
   /** The app can only push to branches of the base repository. */
   canPush: boolean;
 };
 
 type PullLike = {
   number: number;
+  state?: string;
   head: { sha: string; ref: string; repo: { full_name: string } | null };
   base: { repo: { full_name: string } };
 };
@@ -28,6 +31,7 @@ export const toPrInfo = (pull: PullLike): PrInfo => {
     headRepo,
     baseRepo: pull.base.repo.full_name,
     isFork,
+    isOpen: pull.state === 'open',
     canPush: !isFork,
   };
 };

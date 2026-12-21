@@ -9,7 +9,7 @@ import {
   upsertCheck,
 } from './checks.js';
 import { oneLine } from './approval-guard.js';
-import { findComment, upsertComment } from './comment.js';
+import { findComment, parseAppId, upsertComment } from './comment.js';
 import type { Config } from './config.js';
 import type { Env } from './env.js';
 import type { PrInfo } from './pr.js';
@@ -93,6 +93,7 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
     headSha: loc.headSha,
     pr,
     config,
+    artifactIds: loaded.artifacts.map((a) => a.artifact.id),
     images: imageUrlsFor(loaded, loc, config, env),
     approved: input.approved,
     extraNotes: input.extraNotes,
@@ -143,7 +144,13 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
     counts.created + counts.updated + counts.approved > 0;
   const existing = worthACommand
     ? null
-    : await findComment(octokit, repoRef, pr.number, MARKER_PREFIX);
+    : await findComment(
+        octokit,
+        repoRef,
+        pr.number,
+        MARKER_PREFIX,
+        parseAppId(env.appId),
+      );
   if (worthACommand || existing) {
     await upsertComment(
       octokit,
@@ -151,6 +158,7 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
       pr.number,
       MARKER_PREFIX,
       renderComment(ctx),
+      parseAppId(env.appId),
     );
   }
   input.log.info(

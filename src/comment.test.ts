@@ -1,7 +1,13 @@
 import nock from 'nock';
 import { ProbotOctokit } from 'probot';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { findComment, react, reply, upsertComment } from './comment.js';
+import {
+  findComment,
+  parseAppId,
+  react,
+  reply,
+  upsertComment,
+} from './comment.js';
 import { API } from './test-utils.js';
 
 const octokit = new ProbotOctokit({
@@ -22,7 +28,14 @@ describe('comments', () => {
       .post('/repos/o/r/issues/7/comments', { body: '<!-- m --> hello' })
       .reply(201, { id: 2 });
     expect(
-      await upsertComment(octokit, repo, 7, '<!-- m -->', '<!-- m --> hello'),
+      await upsertComment(
+        octokit,
+        repo,
+        7,
+        '<!-- m -->',
+        '<!-- m --> hello',
+        123,
+      ),
     ).toEqual({ id: 2, created: true });
   });
 
@@ -36,17 +49,19 @@ describe('comments', () => {
           id: 5,
           body: 'old <!-- m --> text',
           user: { type: 'Bot' },
-          performed_via_github_app: { id: 1 },
+          performed_via_github_app: { id: 123 },
         },
       ])
       .patch('/repos/o/r/issues/comments/5', { body: 'new' })
       .reply(200, { id: 5 });
-    expect(await upsertComment(octokit, repo, 7, '<!-- m -->', 'new')).toEqual({
+    expect(
+      await upsertComment(octokit, repo, 7, '<!-- m -->', 'new', 123),
+    ).toEqual({
       id: 5,
       created: false,
     });
     nock(API).get('/repos/o/r/issues/7/comments').query(true).reply(200, []);
-    expect(await findComment(octokit, repo, 7, '<!-- m -->')).toBeNull();
+    expect(await findComment(octokit, repo, 7, '<!-- m -->', 123)).toBeNull();
   });
 
   it('reacts and replies', async () => {
@@ -75,7 +90,7 @@ describe('comments', () => {
           performed_via_github_app: { id: 1 },
         },
       ]);
-    expect(await findComment(octokit, repo, 7, '<!-- m -->')).toBeNull();
+    expect(await findComment(octokit, repo, 7, '<!-- m -->', 123)).toBeNull();
   });
 
   it('does not edit a forged comment but creates its own', async () => {
@@ -87,11 +102,68 @@ describe('comments', () => {
       ])
       .post('/repos/o/r/issues/7/comments', { body: 'real' })
       .reply(201, { id: 2 });
-    expect(await upsertComment(octokit, repo, 7, '<!-- m -->', 'real')).toEqual(
-      {
-        id: 2,
-        created: true,
-      },
-    );
+    expect(
+      await upsertComment(octokit, repo, 7, '<!-- m -->', 'real', 123),
+    ).toEqual({
+      id: 2,
+      created: true,
+    });
+  });
+
+  it('ignores a marker from a bot of another app, even one listed first', async () => {
+    nock(API)
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .times(2)
+      .reply(200, [
+        {
+          id: 1,
+          body: '<!-- m --> forged by github-actions',
+          user: { type: 'Bot', login: 'github-actions[bot]' },
+          performed_via_github_app: { id: 15368 },
+        },
+        {
+          id: 2,
+          body: '<!-- m --> real',
+          user: { type: 'Bot' },
+          performed_via_github_app: { id: 123 },
+        },
+      ]);
+    expect(await findComment(octokit, repo, 7, '<!-- m -->', 123)).toEqual({
+      id: 2,
+      body: '<!-- m --> real',
+    });
+    // without a known app id nothing is trusted
+    expect(
+      await findComment(octokit, repo, 7, '<!-- m -->', undefined),
+    ).toBeNull();
+  });
+
+  it('never edits a comment of another app', async () => {
+    nock(API)
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(200, [
+        {
+          id: 1,
+          body: '<!-- m --> forged',
+          user: { type: 'Bot' },
+          performed_via_github_app: { id: 15368 },
+        },
+      ])
+      .post('/repos/o/r/issues/7/comments', { body: 'real' })
+      .reply(201, { id: 2 });
+    expect(
+      await upsertComment(octokit, repo, 7, '<!-- m -->', 'real', 123),
+    ).toEqual({ id: 2, created: true });
+  });
+});
+
+describe('parseAppId', () => {
+  it('accepts positive integers only', () => {
+    expect(parseAppId('123')).toBe(123);
+    expect(parseAppId(undefined)).toBeUndefined();
+    expect(parseAppId('abc')).toBeUndefined();
+    expect(parseAppId('0')).toBeUndefined();
   });
 });

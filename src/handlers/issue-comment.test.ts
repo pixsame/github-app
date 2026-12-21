@@ -28,7 +28,12 @@ afterEach(() => nock.cleanAll());
 const HASH = keyHash(entryKey(entry()));
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
 const BASELINE_DIR = 'cypress/e2e/__image_snapshots__';
-const marker = renderMarker({ runId: 555, attempt: 1, sha: HEAD_SHA });
+const marker = renderMarker({
+  runId: 555,
+  attempt: 1,
+  sha: HEAD_SHA,
+  artifacts: [9],
+});
 
 const receive = async (payload: unknown) => {
   const probot = await createTestProbot(
@@ -201,6 +206,60 @@ describe('issue_comment.created', () => {
 
     expect(scope.isDone()).toBe(true);
     expect(replies[0]).toMatch(/no visual regression report/);
+  });
+
+  const refusedWith = async (
+    prOverrides: Record<string, unknown>,
+    comments: unknown[],
+  ) => {
+    const replies: string[] = [];
+    const scope = nock(API);
+    mockAuth(scope);
+    mockNoConfig(scope);
+    scope
+      .post('/repos/o/r/issues/comments/900/reactions')
+      .times(2)
+      .reply(201, {})
+      .get('/repos/o/r/collaborators/alice/permission')
+      .reply(200, { permission: 'write' })
+      .get('/repos/o/r/pulls/7')
+      .reply(200, pull(prOverrides))
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .optionally()
+      .reply(200, comments)
+      .post('/repos/o/r/issues/7/comments', (body) => {
+        replies.push(body.body);
+        return true;
+      })
+      .reply(201, { id: 3 });
+    await receive(issueCommentPayload('/approve-visuals'));
+    expect(scope.isDone()).toBe(true);
+    nock.cleanAll();
+    return replies[0];
+  };
+
+  it('does not trust a marker written by another app, even one listed first', async () => {
+    const forged = {
+      id: 1,
+      body: `${marker}\nforged`,
+      user: { type: 'Bot', login: 'github-actions[bot]' },
+      performed_via_github_app: { id: 15368 },
+    };
+    expect(await refusedWith({}, [forged])).toMatch(
+      /no visual regression report/,
+    );
+  });
+
+  it('refuses on a closed pull request', async () => {
+    expect(await refusedWith({ state: 'closed' }, [])).toMatch(/not open/);
+  });
+
+  it('refuses a report that does not list its artifacts', async () => {
+    const old = renderMarker({ runId: 555, attempt: 1, sha: HEAD_SHA });
+    expect(await refusedWith({}, [appComment(2, `${old}\nold`)])).toMatch(
+      /which artifacts/,
+    );
   });
 
   it('refuses when the report points at a run of another branch', async () => {

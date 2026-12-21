@@ -1,6 +1,6 @@
 import type { Context } from 'probot';
 import { approve } from '../approve.js';
-import { findComment, react, reply } from '../comment.js';
+import { findComment, parseAppId, react, reply } from '../comment.js';
 import { loadConfig } from '../config.js';
 import type { Env } from '../env.js';
 import { canApprove } from '../permissions.js';
@@ -95,7 +95,19 @@ export const handleIssueComment = async (
   }
   const pr = await prFromIssueComment(octokit, payload);
   if (!pr) return;
-  const report = await findComment(octokit, repoRef, prNumber, MARKER_PREFIX);
+  if (!pr.isOpen) {
+    await refuse(
+      'this pull request is not open, so there is nothing to approve.',
+    );
+    return;
+  }
+  const report = await findComment(
+    octokit,
+    repoRef,
+    prNumber,
+    MARKER_PREFIX,
+    parseAppId(env.appId),
+  );
   const state = report ? parseMarker(report.body) : null;
   if (!state) {
     await refuse(
@@ -106,6 +118,12 @@ export const handleIssueComment = async (
   if (state.sha !== pr.headSha) {
     await refuse(
       `the report is for ${state.sha.slice(0, 7)} but the branch is at ${pr.headSha.slice(0, 7)} now. Wait for the current run to report.`,
+    );
+    return;
+  }
+  if (!state.artifacts?.length) {
+    await refuse(
+      'this report does not say which artifacts it was made from (it predates that). Re-run the workflow or use "Refresh report" on the check, then try again.',
     );
     return;
   }
@@ -123,6 +141,7 @@ export const handleIssueComment = async (
     runId: state.runId,
     attempt: state.attempt,
     headSha: state.sha,
+    artifactIds: state.artifacts,
   };
   const runUrl = runUrlFor(payload.repository.html_url, loc.runId, loc.attempt);
   const unbound = await verifyRunForApproval(octokit, loc, pr);

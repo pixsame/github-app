@@ -1,12 +1,13 @@
 import type { Context } from 'probot';
 import { approve, type Selection } from '../approve.js';
 import { parseExternalId } from '../checks.js';
+import { findComment, parseAppId } from '../comment.js';
 import { loadConfig } from '../config.js';
 import type { Env } from '../env.js';
 import { canApprove } from '../permissions.js';
 import { prFromCheckRun } from '../pr.js';
 import { publishReport, runUrlFor } from '../publish.js';
-import { code, type Approval } from '../report.js';
+import { code, MARKER_PREFIX, parseMarker, type Approval } from '../report.js';
 import { mdText } from '../text.js';
 import { loadRun, readActualImage, type LoadRunDeps } from '../run.js';
 import { verifyRunForApproval } from '../run-binding.js';
@@ -77,17 +78,22 @@ export const handleCheckRun = async (
       extraNotes,
     });
 
-  if (identifier === 'refresh') {
-    await publish(await loadRun(octokit, loc, config, env, deps));
-    return;
-  }
-  if (identifier !== 'approve' && identifier !== 'approve-all') return;
-
   const actor = payload.sender;
   if (!(await canApprove(octokit, owner, repo, actor))) {
     await explain(
       'Approval refused',
       `@${actor.login} needs write access to this repository to approve baselines.`,
+    );
+    return;
+  }
+  if (identifier === 'refresh') {
+    await publish(await loadRun(octokit, loc, config, env, deps));
+    return;
+  }
+  if (!pr.isOpen) {
+    await explain(
+      'Pull request is closed',
+      'Baselines can only be approved on an open pull request.',
     );
     return;
   }
@@ -99,13 +105,41 @@ export const handleCheckRun = async (
     return;
   }
 
+  // the API does not tell which attempt an artifact belongs to, so approve only
+  // the artifacts recorded in this attempt's report
+  const report = await findComment(
+    octokit,
+    { owner, repo },
+    pr.number,
+    MARKER_PREFIX,
+    parseAppId(env.appId),
+  );
+  const state = report ? parseMarker(report.body) : null;
+  if (
+    !state?.artifacts?.length ||
+    state.runId !== loc.runId ||
+    state.attempt !== loc.attempt ||
+    state.sha !== loc.headSha
+  ) {
+    await explain(
+      'Approval refused',
+      'The report on the pull request is not the one of this check (or does not list its artifacts). Use "Refresh report" or wait for the current run to report.',
+    );
+    return;
+  }
   const unbound = await verifyRunForApproval(octokit, loc, pr);
   if (unbound) {
     await explain('Approval refused', `Nothing was committed: ${unbound}.`);
     return;
   }
 
-  const loaded = await loadRun(octokit, loc, config, env, deps);
+  const loaded = await loadRun(
+    octokit,
+    { ...loc, artifactIds: state.artifacts },
+    config,
+    env,
+    deps,
+  );
   if (loaded.kind !== 'loaded') {
     await explain(
       'Artifacts are gone',

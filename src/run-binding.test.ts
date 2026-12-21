@@ -12,7 +12,7 @@ beforeAll(() => nock.disableNetConnect());
 afterEach(() => nock.cleanAll());
 
 const pr = { headRef: 'feat/x', headRepo: 'o/r', isFork: false };
-const expected = { repository: 'o/r', headSha: HEAD_SHA };
+const expected = { repository: 'o/r', headSha: HEAD_SHA, attempt: 1 };
 const run = workflowRunData();
 
 describe('checkRunBinding', () => {
@@ -46,6 +46,21 @@ describe('checkRunBinding', () => {
     ).toMatch(/different repository/);
   });
 
+  it('refuses a re-run, an unknown attempt and a run that has not completed', () => {
+    expect(checkRunBinding({ ...run, run_attempt: 2 }, expected, pr)).toMatch(
+      /re-run \(attempt 2\)/,
+    );
+    expect(
+      checkRunBinding({ ...run, run_attempt: undefined }, expected, pr),
+    ).toMatch(/not at attempt 1/);
+    expect(
+      checkRunBinding({ ...run, status: 'in_progress' }, expected, pr),
+    ).toMatch(/not completed/);
+    expect(checkRunBinding({ ...run, status: null }, expected, pr)).toMatch(
+      /not completed/,
+    );
+  });
+
   it('refuses fork pull requests and deleted head repositories', () => {
     expect(checkRunBinding(run, expected, { ...pr, isFork: true })).toMatch(
       /fork/,
@@ -57,7 +72,13 @@ describe('checkRunBinding', () => {
 });
 
 describe('verifyRunForApproval', () => {
-  const loc = { owner: 'o', repo: 'r', runId: 555, headSha: HEAD_SHA };
+  const loc = {
+    owner: 'o',
+    repo: 'r',
+    runId: 555,
+    attempt: 1,
+    headSha: HEAD_SHA,
+  };
 
   it('reads the run from the API', async () => {
     nock(API).get('/repos/o/r/actions/runs/555').twice().reply(200, run);
