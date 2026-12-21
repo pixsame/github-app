@@ -3,8 +3,9 @@ import nock from 'nock';
 import { ProbotOctokit } from 'probot';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from './config.js';
-import { verifyImageToken } from './images.js';
+import { isBusyError, verifyImageToken } from './images.js';
 import {
+  ensureArtifact,
   imageUrlsFor,
   loadRun,
   locateImage,
@@ -72,6 +73,55 @@ describe('loadRun', () => {
       fetchImpl: () => Promise.reject(new Error('must not download again')),
     });
     expect(second.kind).toBe('loaded');
+  });
+
+  it('keeps to the recorded artifacts when the listing spans run attempts', async () => {
+    // measured against real GitHub: after `gh run rerun --failed` the run
+    // (run_attempt 2) still lists its attempt-1 artifact next to the new one,
+    // and an artifact only names its run, not the attempt
+    const workflowRun = {
+      id: 555,
+      repository_id: 1,
+      head_repository_id: 1,
+      head_branch: 'feat/x',
+      head_sha: HEAD_SHA,
+    };
+    const listing = {
+      total_count: 2,
+      artifacts: [
+        { ...artifactListing().artifacts[0], id: 9, workflow_run: workflowRun },
+        {
+          ...artifactListing().artifacts[0],
+          id: 10,
+          name: 'test-retry',
+          workflow_run: workflowRun,
+        },
+      ],
+    };
+    const env = await testEnv();
+    const downloaded: string[] = [];
+    nock(API)
+      .get('/repos/o/r/actions/runs/555/artifacts')
+      .query(true)
+      .reply(200, listing)
+      .get('/repos/o/r/actions/artifacts/9/zip')
+      .reply(302, '', { location: 'https://blob.example.test/9.zip' });
+    const loaded = await loadRun(
+      octokit,
+      { ...loc, artifactIds: [9] },
+      DEFAULT_CONFIG,
+      env,
+      {
+        fetchImpl: (url) => {
+          downloaded.push(String(url));
+          return fetchZip(failingArtifactZip())(url);
+        },
+      },
+    );
+    expect(loaded.kind).toBe('loaded');
+    if (loaded.kind !== 'loaded') return;
+    expect(loaded.artifacts.map((a) => a.artifact.id)).toEqual([9]);
+    expect(downloaded).toEqual(['https://blob.example.test/9.zip']);
   });
 
   it('reports missing artifacts, missing manifests and unreadable manifests', async () => {
@@ -202,5 +252,83 @@ describe('resolveImage', () => {
     await expect(
       resolveImage(octokit, { ...ref, a: 11 }, env),
     ).rejects.toThrow();
+  });
+});
+
+describe('download cap', () => {
+  const cacheMisses = (count: number) => {
+    nock(API)
+      .persist()
+      .get(/\/repos\/o\/r\/actions\/artifacts\/\d+\/zip/)
+      .reply(302, '', { location: 'https://blob.example.test/x.zip' });
+    let running = 0;
+    let peak = 0;
+    const zip = fetchZip(failingArtifactZip());
+    const fetchImpl: typeof zip = async (...args) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((done) => setTimeout(done, 20));
+      running -= 1;
+      return zip(...args);
+    };
+    return {
+      fetchImpl,
+      peak: () => peak,
+      ids: Array.from({ length: count }, (_, i) => 100 + i),
+    };
+  };
+
+  it('never runs more than the cap of downloads and lets the rest wait', async () => {
+    const env = await testEnv({ MAX_CONCURRENT_DOWNLOADS: '2' });
+    const misses = cacheMisses(7);
+    const results = await Promise.all(
+      misses.ids.map((id) =>
+        ensureArtifact(octokit, loc, { id }, env, {
+          fetchImpl: misses.fetchImpl,
+        }),
+      ),
+    );
+    expect(results).toHaveLength(7);
+    expect(misses.peak()).toBe(2);
+  });
+
+  it('keeps cache hits independent of the cap', async () => {
+    const env = await testEnv({ MAX_CONCURRENT_DOWNLOADS: '1' });
+    const misses = cacheMisses(1);
+    await ensureArtifact(octokit, loc, { id: 100 }, env, {
+      fetchImpl: misses.fetchImpl,
+    });
+    // a slow download holds the only slot; the cached artifact is still served
+    const slow = ensureArtifact(octokit, loc, { id: 101 }, env, {
+      fetchImpl: misses.fetchImpl,
+    });
+    const hit = await ensureArtifact(octokit, loc, { id: 100 }, env, {
+      fetchImpl: () => Promise.reject(new Error('must not download')),
+    });
+    expect(hit.size).toBeGreaterThan(0);
+    await slow;
+  });
+
+  it('answers busy once the queue is full when asked to reject', async () => {
+    const env = await testEnv({
+      MAX_CONCURRENT_DOWNLOADS: '1',
+      MAX_DOWNLOAD_QUEUE: '1',
+    });
+    const misses = cacheMisses(3);
+    const [a, b, c] = misses.ids as [number, number, number];
+    const first = ensureArtifact(octokit, loc, { id: a }, env, {
+      fetchImpl: misses.fetchImpl,
+    });
+    const second = ensureArtifact(octokit, loc, { id: b }, env, {
+      fetchImpl: misses.fetchImpl,
+      rejectWhenBusy: true,
+    });
+    const third = ensureArtifact(octokit, loc, { id: c }, env, {
+      fetchImpl: misses.fetchImpl,
+      rejectWhenBusy: true,
+    });
+    const error = await third.catch((e: unknown) => e);
+    expect(isBusyError(error)).toBe(true);
+    await Promise.all([first, second]);
   });
 });

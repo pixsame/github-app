@@ -45,6 +45,58 @@ describe('toPrInfo', () => {
   });
 });
 
+describe('only open pull requests', () => {
+  const workflowPayload = (overrides = {}) =>
+    workflowRunPayload(
+      overrides,
+    ) as unknown as Context<'workflow_run.completed'>['payload'];
+  const closed = (number = 7) => pull({ number, state: 'closed' });
+
+  it('ignores a closed or merged pull request of the run, the check run and the comment', async () => {
+    nock(API).get('/repos/o/r/pulls/7').times(3).reply(200, closed());
+    expect(await prFromWorkflowRun(octokit, workflowPayload())).toBeNull();
+    expect(
+      await prFromCheckRun(
+        octokit,
+        checkRunPayload(
+          '5.1',
+          'approve',
+        ) as unknown as Context<'check_run.requested_action'>['payload'],
+      ),
+    ).toBeNull();
+    expect(
+      await prFromIssueComment(
+        octokit,
+        issueCommentPayload(
+          '/x',
+        ) as unknown as Context<'issue_comment.created'>['payload'],
+      ),
+    ).toBeNull();
+  });
+
+  it('does not fall back to a closed pull request of the commit', async () => {
+    nock(API)
+      .get(`/repos/o/r/commits/${HEAD_SHA}/pulls`)
+      .query(true)
+      .times(2)
+      .reply(200, [closed(8), closed(9)]);
+    expect(
+      await prFromWorkflowRun(
+        octokit,
+        workflowPayload({ pull_requests: [], head_repository: null }),
+      ),
+    ).toBeNull();
+    expect(
+      await prFromCheckRun(
+        octokit,
+        checkRunPayload('5.1', 'approve', {
+          pull_requests: [],
+        }) as unknown as Context<'check_run.requested_action'>['payload'],
+      ),
+    ).toBeNull();
+  });
+});
+
 describe('prFromWorkflowRun', () => {
   const payload = (overrides = {}) =>
     workflowRunPayload(

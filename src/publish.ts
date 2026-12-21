@@ -8,7 +8,9 @@ import {
   perImageCheckName,
   upsertCheck,
 } from './checks.js';
-import { findComment, upsertComment } from './comment.js';
+import { oneLine } from './approval-guard.js';
+import { unfamiliarKeyHashes } from './approve.js';
+import { findComment, parseAppId, upsertComment } from './comment.js';
 import type { Config } from './config.js';
 import type { Env } from './env.js';
 import type { PrInfo } from './pr.js';
@@ -40,6 +42,8 @@ export type PublishInput = {
   pr: PrInfo;
   loaded: LoadedRun | EmptyRun;
   approved?: Record<string, Approval>;
+  /** One-line remarks shown under the report's notes (e.g. why screenshots were not approved). */
+  extraNotes?: string[];
 };
 
 export const runUrlFor = (
@@ -90,8 +94,17 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
     headSha: loc.headSha,
     pr,
     config,
+    artifactIds: loaded.artifacts.map((a) => a.artifact.id),
     images: imageUrlsFor(loaded, loc, config, env),
+    unfamiliar: await unfamiliarKeyHashes(
+      octokit,
+      repoRef,
+      loc.headSha,
+      loaded.run.needsHuman.filter((e) => !input.approved?.[e.keyHash]),
+      config.snapshotDirs,
+    ),
     approved: input.approved,
+    extraNotes: input.extraNotes,
     configError: input.configError,
     expiredArtifacts: loaded.expiredArtifacts.map((a) => a.name),
     deployedCommit: env.deployedCommit,
@@ -118,7 +131,10 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
     const approval = input.approved?.[entry.keyHash];
     await upsertCheck(octokit, repoRef, {
       headSha: loc.headSha,
-      name: perImageCheckName(config.checkName, displayName(entry, loaded.run)),
+      name: perImageCheckName(
+        config.checkName,
+        oneLine(displayName(entry, loaded.run)),
+      ),
       externalId: externalId({ ...checkRef, keyHash: entry.keyHash }),
       output: renderPerImageCheck(entry, ctx),
       conclusion: approval ? 'success' : 'failure',
@@ -136,7 +152,13 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
     counts.created + counts.updated + counts.approved > 0;
   const existing = worthACommand
     ? null
-    : await findComment(octokit, repoRef, pr.number, MARKER_PREFIX);
+    : await findComment(
+        octokit,
+        repoRef,
+        pr.number,
+        MARKER_PREFIX,
+        parseAppId(env.appId),
+      );
   if (worthACommand || existing) {
     await upsertComment(
       octokit,
@@ -144,6 +166,7 @@ export const publishReport = async (input: PublishInput): Promise<void> => {
       pr.number,
       MARKER_PREFIX,
       renderComment(ctx),
+      parseAppId(env.appId),
     );
   }
   input.log.info(

@@ -1,13 +1,15 @@
 import type { Context } from 'probot';
 import { approve } from '../approve.js';
-import { findComment, react, reply } from '../comment.js';
+import { findComment, parseAppId, react, reply } from '../comment.js';
 import { loadConfig } from '../config.js';
 import type { Env } from '../env.js';
 import { canApprove } from '../permissions.js';
 import { prFromIssueComment } from '../pr.js';
 import { publishReport, runUrlFor } from '../publish.js';
-import { MARKER_PREFIX, parseMarker, type Approval } from '../report.js';
+import { code, MARKER_PREFIX, parseMarker, type Approval } from '../report.js';
+import { mdText } from '../text.js';
 import { loadRun, readActualImage, type LoadRunDeps } from '../run.js';
+import { verifyRunForApproval } from '../run-binding.js';
 
 /** Aliases accepted next to the configured command. */
 export const BUILTIN_COMMANDS = ['approve-visuals', 'regenerate-visuals'];
@@ -92,8 +94,20 @@ export const handleIssueComment = async (
     return;
   }
   const pr = await prFromIssueComment(octokit, payload);
-  if (!pr) return;
-  const report = await findComment(octokit, repoRef, prNumber, MARKER_PREFIX);
+  if (!pr) {
+    // `prFromIssueComment` only returns open pull requests
+    await refuse(
+      'this pull request is not open, so there is nothing to approve.',
+    );
+    return;
+  }
+  const report = await findComment(
+    octokit,
+    repoRef,
+    prNumber,
+    MARKER_PREFIX,
+    parseAppId(env.appId),
+  );
   const state = report ? parseMarker(report.body) : null;
   if (!state) {
     await refuse(
@@ -104,6 +118,12 @@ export const handleIssueComment = async (
   if (state.sha !== pr.headSha) {
     await refuse(
       `the report is for ${state.sha.slice(0, 7)} but the branch is at ${pr.headSha.slice(0, 7)} now. Wait for the current run to report.`,
+    );
+    return;
+  }
+  if (!state.artifacts?.length) {
+    await refuse(
+      'this report does not say which artifacts it was made from (it predates that). Re-run the workflow or use "Refresh report" on the check, then try again.',
     );
     return;
   }
@@ -121,8 +141,14 @@ export const handleIssueComment = async (
     runId: state.runId,
     attempt: state.attempt,
     headSha: state.sha,
+    artifactIds: state.artifacts,
   };
   const runUrl = runUrlFor(payload.repository.html_url, loc.runId, loc.attempt);
+  const unbound = await verifyRunForApproval(octokit, loc, pr);
+  if (unbound) {
+    await refuse(`nothing was committed: ${unbound}.`);
+    return;
+  }
   const loaded = await loadRun(octokit, loc, config, env, deps);
   if (loaded.kind !== 'loaded') {
     await refuse(
@@ -138,10 +164,12 @@ export const handleIssueComment = async (
       repo,
       branch: pr.headRef,
       expectedHeadSha: pr.headSha,
+      runId: loc.runId,
       selection: command.names.length ? { names: command.names } : 'all',
       actor: { login: actor.login, id: actor.id },
       commitMessage: config.commitMessage,
       runUrl,
+      snapshotDirs: config.snapshotDirs,
     },
     { run: loaded.run, readActual: (entry) => readActualImage(loaded, entry) },
   );
@@ -165,11 +193,16 @@ export const handleIssueComment = async (
     if (reason === 'already approved') {
       approved[entry.keyHash] = { by: actor.login, sha: loc.headSha };
     } else {
-      problems.push(`\`${entry.entry.name}\`: ${reason}`);
+      problems.push(`${code(entry.entry.name)}: ${mdText(reason, 300)}`);
     }
   }
+  for (const name of result.ambiguous) {
+    problems.push(
+      `${code(name)}: matches several screenshots, nothing was approved for it; use the full name as shown in the report (for example \`name (linux / chrome)\`)`,
+    );
+  }
   for (const name of result.unknown) {
-    problems.push(`\`${name}\`: no such screenshot in this run`);
+    problems.push(`${code(name)}: no such screenshot in this run`);
   }
 
   await publishReport({

@@ -1,13 +1,29 @@
 import { createHash } from 'node:crypto';
 import type { ProbotOctokit } from 'probot';
 import type { RepoRef } from './comment.js';
+import {
+  APPROVAL_LIMITS,
+  checkEntryBinding,
+  checkEntryPaths,
+  checkSnapshotDirs,
+  checkImageBytes,
+  oneLine,
+} from './approval-guard.js';
 import { renderTemplate } from './config.js';
+import { displayName } from './report.js';
 import {
   needsHuman,
   selectEntries,
   type MergedEntry,
   type MergedRun,
 } from './manifest.js';
+import {
+  dirHasPng,
+  inspectPath,
+  newTreeCache,
+  type PathState,
+  type TreeCache,
+} from './tree-guard.js';
 
 export type Selection = 'all' | { keyHashes: string[] } | { names: string[] };
 
@@ -17,10 +33,14 @@ export type ApproveRequest = RepoRef & {
   branch: string;
   /** Head SHA the report was made for; the branch must still point at it. */
   expectedHeadSha: string;
+  /** Workflow run the report was made for; manifests that name another run are refused. */
+  runId?: number;
   selection: Selection;
   actor: Actor;
   commitMessage: string;
   runUrl: string;
+  /** `snapshotDirs` of the config: when not empty, baselines outside them are refused. */
+  snapshotDirs?: string[];
 };
 
 export type Skipped = { entry: MergedEntry; reason: string };
@@ -30,7 +50,10 @@ export type ApproveResult = {
   commitSha: string | null;
   approved: MergedEntry[];
   skipped: Skipped[];
+  /** Names that matched no screenshot. */
   unknown: string[];
+  /** Names that matched several screenshots; none of them was approved. */
+  ambiguous: string[];
   /** The branch moved since the report; nothing was committed. */
   staleHead?: string;
 };
@@ -48,14 +71,51 @@ export const gitBlobSha = (bytes: Buffer) =>
     .update(bytes)
     .digest('hex');
 
+/** A name for the commit message: one line that cannot read as a `Key: value` trailer when a template puts it at the start of a line. */
+const commitName = (name: string): string =>
+  oneLine(name).replace(/^([\w-]+)\s*:\s*/, '$1 - ');
+
+/** Case-folded, Unicode-normalised form under which two paths may alias on a case-insensitive or normalising file system. */
+export const pathKey = (path: string): string =>
+  path.normalize('NFC').toLowerCase();
+
+/**
+ * Selects by the full name shown in the report (`displayName`). A name that
+ * matches several entries (a bare name shared by several platforms) is
+ * ambiguous and selects none of them.
+ */
+export const selectByName = (
+  run: MergedRun,
+  names: string[],
+): { entries: MergedEntry[]; unknown: string[]; ambiguous: string[] } => {
+  const entries = new Set<MergedEntry>();
+  const unknown: string[] = [];
+  const ambiguous: string[] = [];
+  for (const name of names) {
+    const exact = run.entries.filter((e) => displayName(e, run) === name);
+    if (exact.length === 1) {
+      entries.add(exact[0] as MergedEntry);
+    } else if (exact.length > 1) {
+      ambiguous.push(name);
+    } else if (run.entries.some((e) => e.entry.name === name)) {
+      // the bare name of a screenshot that is shown with its platform
+      ambiguous.push(name);
+    } else {
+      unknown.push(name);
+    }
+  }
+  return { entries: [...entries], unknown, ambiguous };
+};
+
 export const renderCommitMessage = (
   template: string,
   vars: { count: number; names: string[]; user: string; run: string },
 ) =>
   renderTemplate(template, {
     count: vars.count,
-    names: vars.names.join(', '),
-    user: vars.user,
+    // names come from the manifest: one line, and never a `Key:` trailer lookalike
+    names: vars.names.map(commitName).join(', '),
+    user: oneLine(vars.user),
     run: vars.run,
   });
 
@@ -77,30 +137,72 @@ const isUnprocessable = (error: unknown) =>
   error !== null &&
   (error as { status?: number }).status === 422;
 
-const isNotFound = (error: unknown) =>
-  typeof error === 'object' &&
-  error !== null &&
-  (error as { status?: number }).status === 404;
+export const UNFAMILIAR_REASON =
+  'new baseline in a directory without any screenshots yet; approve it by name or with its own button so the location gets a look';
 
-/** Blob sha of `path` at `ref`, or `null` when the file does not exist there. */
-export const existingBlobSha = async (
+/**
+ * A NEW baseline (nothing at the path yet) in a directory that holds no `.png`
+ * at the PR head is an unfamiliar location: a manifest naming a surprising
+ * destination would otherwise ride along with "approve all". Updating an
+ * existing baseline, or adding one next to other screenshots, is familiar, and
+ * so is anything below a configured `snapshotDirs` entry (the owner named
+ * those). Decided from the git trees already read for `inspectPath`.
+ */
+export const isUnfamiliarLocation = async (
   octokit: ProbotOctokit,
-  { owner, repo }: RepoRef,
+  repoRef: RepoRef,
   ref: string,
   path: string,
-): Promise<string | null> => {
-  try {
-    const { data } = await octokit.rest.repos.getContent({
-      owner,
-      repo,
-      path,
-      ref,
-    });
-    return !Array.isArray(data) && data.type === 'file' ? data.sha : null;
-  } catch (error) {
-    if (isNotFound(error)) return null;
-    throw error;
+  found: PathState,
+  snapshotDirs: readonly string[] | undefined,
+  cache: TreeCache,
+): Promise<boolean> => {
+  if (found.state !== 'missing') return false;
+  if (snapshotDirs?.length && checkSnapshotDirs(path, snapshotDirs) === null) {
+    return false;
   }
+  return !(await dirHasPng(octokit, repoRef, ref, path, cache));
+};
+
+/**
+ * Key hashes of the entries "approve all" would leave out as an unfamiliar
+ * location, for the report. A failed lookup flags nothing (approval repeats
+ * the check).
+ */
+export const unfamiliarKeyHashes = async (
+  octokit: ProbotOctokit,
+  repoRef: RepoRef,
+  ref: string,
+  entries: readonly MergedEntry[],
+  snapshotDirs: readonly string[] | undefined,
+): Promise<Set<string>> => {
+  const cache = newTreeCache();
+  const flagged = new Set<string>();
+  for (const merged of entries.slice(0, APPROVAL_LIMITS.maxFiles)) {
+    const path = merged.repoPaths.baseline;
+    if (
+      !path ||
+      merged.unapprovableReason ||
+      !needsHuman(merged.entry.status)
+    ) {
+      continue;
+    }
+    const unfamiliar = await inspectPath(octokit, repoRef, ref, path, cache)
+      .then((found) =>
+        isUnfamiliarLocation(
+          octokit,
+          repoRef,
+          ref,
+          path,
+          found,
+          snapshotDirs,
+          cache,
+        ),
+      )
+      .catch(() => false);
+    if (unfamiliar) flagged.add(merged.keyHash);
+  }
+  return flagged;
 };
 
 /**
@@ -128,16 +230,54 @@ export const approve = async (
         approved: [],
         skipped: [],
         unknown: [],
+        ambiguous: [],
         staleHead: headSha,
       };
     }
 
-    const { entries, unknown } = selectEntries(deps.run, req.selection);
+    const selected =
+      typeof req.selection === 'object' && 'names' in req.selection
+        ? selectByName(deps.run, req.selection.names)
+        : { ...selectEntries(deps.run, req.selection), ambiguous: [] };
+    const { unknown, ambiguous } = selected;
     const skipped: Skipped[] = [];
+    // the key hash is only 48 bits: never act on an entry whose hash another entry shares
+    const hashCount = new Map<string, number>();
+    for (const e of deps.run.entries) {
+      hashCount.set(e.keyHash, (hashCount.get(e.keyHash) ?? 0) + 1);
+    }
+    const entries: MergedEntry[] = [];
+    for (const e of selected.entries) {
+      if ((hashCount.get(e.keyHash) ?? 0) > 1) {
+        skipped.push({
+          entry: e,
+          reason:
+            'its key hash is shared with another screenshot of this run, so it cannot be told apart safely',
+        });
+      } else {
+        entries.push(e);
+      }
+    }
+    // a path below another selected path would need a file to be a directory
+    const selectedKeys = new Set(
+      entries.flatMap((e) =>
+        e.repoPaths.baseline ? [pathKey(e.repoPaths.baseline)] : [],
+      ),
+    );
+    const isNested = (path: string): boolean => {
+      const parts = pathKey(path).split('/');
+      return parts
+        .slice(1)
+        .some((_, i) => selectedKeys.has(parts.slice(0, i + 1).join('/')));
+    };
     const tree: { path: string; mode: '100644'; type: 'blob'; sha: string }[] =
       [];
     const approved: MergedEntry[] = [];
     const approveAll = req.selection === 'all';
+    // tree lookups are shared by all baselines of this approval
+    const treeCache = newTreeCache();
+    const claimed = new Set<string>();
+    let totalBytes = 0;
 
     for (const merged of entries) {
       const { entry } = merged;
@@ -163,6 +303,39 @@ export const approve = async (
         });
         continue;
       }
+      const refusal =
+        checkEntryPaths(merged, req.snapshotDirs) ??
+        checkEntryBinding(merged, {
+          repository: `${owner}/${repo}`,
+          expectedHeadSha: req.expectedHeadSha,
+          runId: req.runId,
+        });
+      if (refusal) {
+        skipped.push({ entry: merged, reason: refusal });
+        continue;
+      }
+      if (approved.length >= APPROVAL_LIMITS.maxFiles) {
+        skipped.push({
+          entry: merged,
+          reason: `at most ${APPROVAL_LIMITS.maxFiles} screenshots per approval; approve the rest by name`,
+        });
+        continue;
+      }
+      if (isNested(merged.repoPaths.baseline)) {
+        skipped.push({
+          entry: merged,
+          reason:
+            'its path is below the baseline of another selected screenshot (a file cannot also be a directory)',
+        });
+        continue;
+      }
+      if (claimed.has(pathKey(merged.repoPaths.baseline))) {
+        skipped.push({
+          entry: merged,
+          reason: 'another selected screenshot writes the same baseline',
+        });
+        continue;
+      }
       const bytes = await deps.readActual(merged);
       if (!bytes) {
         skipped.push({
@@ -171,13 +344,46 @@ export const approve = async (
         });
         continue;
       }
+      const badImage = checkImageBytes(bytes, merged.entry.hashes?.actual);
+      if (badImage) {
+        skipped.push({ entry: merged, reason: badImage });
+        continue;
+      }
+      if (totalBytes + bytes.length > APPROVAL_LIMITS.maxTotalBytes) {
+        skipped.push({
+          entry: merged,
+          reason: 'the images of this approval are too large together',
+        });
+        continue;
+      }
       const wanted = gitBlobSha(bytes);
-      const current = await existingBlobSha(
+      const found = await inspectPath(
         octokit,
         repoRef,
         headSha,
         merged.repoPaths.baseline,
+        treeCache,
       );
+      if (found.state === 'blocked') {
+        skipped.push({ entry: merged, reason: found.reason });
+        continue;
+      }
+      if (
+        approveAll &&
+        (await isUnfamiliarLocation(
+          octokit,
+          repoRef,
+          headSha,
+          merged.repoPaths.baseline,
+          found,
+          req.snapshotDirs,
+          treeCache,
+        ))
+      ) {
+        skipped.push({ entry: merged, reason: UNFAMILIAR_REASON });
+        continue;
+      }
+      const current = found.state === 'file' ? found.sha : null;
       if (current === wanted) {
         skipped.push({ entry: merged, reason: 'already approved' });
         continue;
@@ -195,10 +401,12 @@ export const approve = async (
         sha: blob.sha,
       });
       approved.push(merged);
+      claimed.add(pathKey(merged.repoPaths.baseline));
+      totalBytes += bytes.length;
     }
 
     if (tree.length === 0) {
-      return { commitSha: null, approved, skipped, unknown };
+      return { commitSha: null, approved, skipped, unknown, ambiguous };
     }
 
     const message = renderCommitMessage(req.commitMessage, {
@@ -248,6 +456,7 @@ export const approve = async (
         approved,
         skipped,
         unknown,
+        ambiguous,
       };
     } catch (error) {
       if (!isUnprocessable(error)) throw error;
@@ -259,6 +468,7 @@ export const approve = async (
           approved: [],
           skipped,
           unknown,
+          ambiguous,
           staleHead: headSha,
         };
       }
@@ -267,6 +477,7 @@ export const approve = async (
         approved,
         skipped,
         unknown,
+        ambiguous,
       };
     }
   });
