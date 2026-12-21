@@ -20,6 +20,14 @@ describe('checkBaselinePath', () => {
     'cypress/e2e/__image_snapshots__/home_#0.png',
     'a/b c/(1)/ü.PNG',
     'shot.png',
+    'console.png',
+    'com10.png',
+    'a b.png',
+    'a/aux1.png',
+    'a/nullable/x.png',
+    'a/lpt.png',
+    'a/com.png',
+    'a/prn_x.png',
   ])('allows %s', (path) => {
     expect(checkBaselinePath(path)).toBeNull();
   });
@@ -48,6 +56,31 @@ describe('checkBaselinePath', () => {
     ['a /x.png', 'ambiguous'],
     ['node_modules/p/x.png', 'node_modules'],
     ['a/Node_Modules/x.png', 'node_modules'],
+    ['con.png', 'reserved'],
+    ['CON.png', 'reserved'],
+    ['a/Prn.png', 'reserved'],
+    ['a/aux/x.png', 'reserved'],
+    ['a/nul.tar.png', 'reserved'],
+    ['a/NUL.png', 'reserved'],
+    ['a/com1.png', 'reserved'],
+    ['a/COM9.png', 'reserved'],
+    ['a/com0.png', 'reserved'],
+    ['a/lpt1/x.png', 'reserved'],
+    ['a/LPT9.png', 'reserved'],
+    ['a/com\u00b9.png', 'reserved superscript'],
+    ['a/LPT\u00b2.png', 'reserved superscript'],
+    ['a/CONIN$.png', 'reserved'],
+    ['a/conout$.png', 'reserved'],
+    ['a/con .png', 'reserved with trailing space before the dot'],
+    ['a/x.png:stream', 'colon'],
+    ['a/x:y.png', 'colon'],
+    ['a/x.png::$DATA', 'colon'],
+    ['a/x<y.png', 'angle'],
+    ['a/x>y.png', 'angle'],
+    ['a/x"y.png', 'quote'],
+    ['a/x|y.png', 'pipe'],
+    ['a/x?y.png', 'question mark'],
+    ['a/x*y.png', 'star'],
     ['a/x.svg', 'png'],
     ['a/x.png.js', 'png'],
     ['a/x', 'png'],
@@ -57,6 +90,12 @@ describe('checkBaselinePath', () => {
     [`${'a'.repeat(1100)}.png`, 'long'],
   ])('refuses %j', (path, why) => {
     expect(checkBaselinePath(path), why).toEqual(expect.any(String));
+  });
+
+  it('gives each Windows rule its own reason', () => {
+    expect(checkBaselinePath('a/con.png')).toMatch(/reserved device name/);
+    expect(checkBaselinePath('a/x:y.png')).toMatch(/alternate data stream/);
+    expect(checkBaselinePath('a/x*y.png')).toMatch(/not allowed on Windows/);
   });
 
   it('refuses a missing path', () => {

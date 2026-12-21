@@ -15,6 +15,11 @@ import type { MergedEntry } from './manifest.js';
  *  - no segment starting with `.` (`.git`, `.github`, `.husky`, dotfiles in
  *    any case), none ending in `.` or a space (Windows/NTFS aliasing), none
  *    that looks like an 8.3 alias of `.git` (`git~1`), and no `node_modules`;
+ *  - no segment whose base name (before the first `.`, ignoring trailing
+ *    spaces) is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`,
+ *    `COM0`-`COM9`, `LPT0`-`LPT9`, `CONIN$`, `CONOUT$`, also with the
+ *    superscript digits), in any case: `con.png` is the console on Windows;
+ *  - no `:` (NTFS alternate data streams) and none of `<>"|?*`;
  *  - the file name ends in `.png` (case-insensitive);
  *  - at most {@link MAX_PATH_LENGTH} characters and {@link MAX_PATH_DEPTH} segments.
  */
@@ -39,6 +44,11 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_OR_SEPARATOR = /[\u0000-\u001f\u007f\u2028\u2029]/;
 
+const WINDOWS_RESERVED_NAME =
+  /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)$/i;
+
+const WINDOWS_FORBIDDEN_CHARS = /[<>"|?*]/;
+
 /** Why `path` may not be written as a baseline, or `null` when it may. */
 export const checkBaselinePath = (path: string | null): string | null => {
   if (!path) return 'baseline path is empty';
@@ -49,6 +59,12 @@ export const checkBaselinePath = (path: string | null): string | null => {
   if (path.includes('\\')) return 'baseline path contains a backslash';
   if (path.startsWith('/') || /^[a-zA-Z]:/.test(path)) {
     return 'baseline path is absolute';
+  }
+  if (path.includes(':')) {
+    return 'baseline path contains `:` (NTFS alternate data stream)';
+  }
+  if (WINDOWS_FORBIDDEN_CHARS.test(path)) {
+    return 'baseline path contains a character that is not allowed on Windows (`<>"|?*`)';
   }
   const segments = path.split('/');
   if (segments.length > MAX_PATH_DEPTH) return 'baseline path is too deep';
@@ -64,6 +80,9 @@ export const checkBaselinePath = (path: string | null): string | null => {
     }
     if (/[. ]$/.test(segment) || /^git~\d+$/i.test(segment)) {
       return 'baseline path has an ambiguous segment';
+    }
+    if (WINDOWS_RESERVED_NAME.test((segment.split('.')[0] ?? '').trimEnd())) {
+      return 'baseline path has a Windows reserved device name (`CON`, `NUL`, `COM1`, ...)';
     }
     if (segment.toLowerCase() === 'node_modules') {
       return 'baseline path is inside node_modules';
