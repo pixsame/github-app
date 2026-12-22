@@ -223,7 +223,7 @@ describe('approve', () => {
     expect(moved).toMatchObject({ commitSha: null, staleHead: OTHER_SHA });
   });
 
-  it('refuses approve-all for colliding platforms and reports unknown names', async () => {
+  it('refuses approve-all for colliding targets and reports unknown names', async () => {
     const collide = mergeManifests([
       {
         artifactId: 9,
@@ -232,8 +232,8 @@ describe('approve', () => {
         manifest: manifest([
           entry(),
           entry({
-            platform: {
-              os: 'darwin',
+            target: {
+              os: { name: 'darwin' },
               browser: { name: 'chrome', version: '1' },
             },
           }),
@@ -297,7 +297,7 @@ describe('approve', () => {
         // no blob/tree/commit/contents mock: any call would fail the test
         ref().reply(200, { object: { sha: HEAD_SHA } });
         const result = await approve(octokit, request, {
-          run: runOf(atPath(baseline)),
+          run: runOf(atPath(baseline), { projectDir: '' }),
           readActual: async () => png('x'),
         });
         expect(result.commitSha).toBeNull();
@@ -329,8 +329,8 @@ describe('approve', () => {
 
     it('refuses manifests of another repository, run or commit', async () => {
       for (const ci of [
-        { repository: 'evil/r' },
-        { runId: '1' },
+        { repositoryName: 'evil/r' },
+        { buildId: '1' },
         { pullRequest: { number: 7, headSha: OTHER_SHA } },
       ]) {
         ref().reply(200, { object: { sha: HEAD_SHA } });
@@ -442,7 +442,7 @@ describe('approve selection and path safety', () => {
         artifactId: 9,
         artifactName: 'test',
         zipPath: 'm.json',
-        manifest: manifest(entries),
+        manifest: manifest(entries, { projectDir: '' }),
       },
     ]);
   const mockCommit = (
@@ -472,11 +472,15 @@ describe('approve selection and path safety', () => {
     const two = () =>
       runOfEntries([
         at('shot', 'a/shot.png', {
-          platform: { os: 'linux', arch: 'x64', browser: { name: 'chrome' } },
+          target: {
+            os: { name: 'linux' },
+            arch: 'x64',
+            browser: { name: 'chrome' },
+          },
         }),
         at('shot', 'b/shot.png', {
-          platform: {
-            os: 'darwin',
+          target: {
+            os: { name: 'darwin' },
             arch: 'arm64',
             browser: { name: 'chrome' },
           },
@@ -495,7 +499,7 @@ describe('approve selection and path safety', () => {
       expect(picked.ambiguous).toEqual([]);
     });
 
-    it('refuses a bare name shared by several platforms and reports unknown names', () => {
+    it('refuses a bare name shared by several targets and reports unknown names', () => {
       const picked = selectByName(two(), ['shot', 'nope', 'solo (linux)']);
       expect(picked.entries).toEqual([]);
       expect(picked.ambiguous).toEqual(['shot']);
@@ -505,10 +509,18 @@ describe('approve selection and path safety', () => {
     it('refuses a name that is the display name of one entry and the plain name of another', () => {
       const run = runOfEntries([
         at('foo', 'a/foo.png', {
-          platform: { os: 'linux', arch: 'x64', browser: { name: 'chrome' } },
+          target: {
+            os: { name: 'linux' },
+            arch: 'x64',
+            browser: { name: 'chrome' },
+          },
         }),
         at('foo', 'b/foo.png', {
-          platform: { os: 'darwin', arch: 'x64', browser: { name: 'chrome' } },
+          target: {
+            os: { name: 'darwin' },
+            arch: 'x64',
+            browser: { name: 'chrome' },
+          },
         }),
         at('foo (linux / chrome)', 'c/fake.png'),
       ]);
@@ -522,10 +534,18 @@ describe('approve selection and path safety', () => {
     ref().reply(200, { object: { sha: HEAD_SHA } });
     const run = runOfEntries([
       at('shot', 'a/shot.png', {
-        platform: { os: 'linux', arch: 'x64', browser: { name: 'chrome' } },
+        target: {
+          os: { name: 'linux' },
+          arch: 'x64',
+          browser: { name: 'chrome' },
+        },
       }),
       at('shot', 'b/shot.png', {
-        platform: { os: 'darwin', arch: 'x64', browser: { name: 'chrome' } },
+        target: {
+          os: { name: 'darwin' },
+          arch: 'x64',
+          browser: { name: 'chrome' },
+        },
       }),
     ]);
     const result = await approve(
@@ -651,7 +671,10 @@ describe('approve and unfamiliar locations', () => {
         artifactId: 9,
         artifactName: 'test',
         zipPath: 'm.json',
-        manifest: manifest(paths.map((p, i) => at(`s${i}`, p))),
+        manifest: manifest(
+          paths.map((p, i) => at(`s${i}`, p)),
+          { projectDir: '' },
+        ),
       },
     ]);
   const commitMocks = (onTree?: (tree: { path: string }[]) => void) =>
@@ -786,6 +809,43 @@ describe('unfamiliarKeyHashes', () => {
               },
             }),
           ),
+          { projectDir: '' },
+        ),
+      },
+    ]);
+    const flagged = await unfamiliarKeyHashes(
+      octokit,
+      { owner: 'o', repo: 'r' },
+      HEAD_SHA,
+      merged.entries,
+      [],
+    );
+    expect(
+      merged.entries
+        .filter((e) => flagged.has(e.keyHash))
+        .map((e) => e.repoPaths.baseline),
+    ).toEqual(['fresh/new.png']);
+  });
+
+  it('leaves out what the path rules refuse anyway, so the report does not invite approving it by name', async () => {
+    mockRepoTree({ 'shots/old.png': '100644' });
+    const merged = mergeManifests([
+      {
+        artifactId: 9,
+        artifactName: 'test',
+        zipPath: 'm.json',
+        manifest: manifest(
+          ['.github/new.png', 'fresh/con.png', 'fresh/new.png'].map((p, i) =>
+            entry({
+              name: `s${i}`,
+              images: {
+                baseline: { path: p },
+                actual: { path: `${p}.actual.png` },
+                diff: { path: null },
+              },
+            }),
+          ),
+          { projectDir: '' },
         ),
       },
     ]);

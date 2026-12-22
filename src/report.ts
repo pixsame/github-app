@@ -1,11 +1,13 @@
-import type { ManifestStatus } from '@pixsame/manifest';
+import type { ManifestStatus } from 'visual-regression-manifest';
 import { DEFAULT_CONFIG, type Config } from './config.js';
 import {
   needsHuman,
-  platformLabel,
+  entryTargetLabel,
+  entryTestFile,
   type MergedEntry,
   type MergedRun,
 } from './manifest.js';
+import { unboundFields } from './approval-guard.js';
 import type { PrInfo } from './pr.js';
 import { codeText, mdText } from './text.js';
 
@@ -103,11 +105,21 @@ export const code = (value: string) => `\`${codeText(value)}\``;
 
 export const escapeCell = (value: string) => value.replace(/\|/g, '\\|');
 
-/** Screenshot name, with the platform appended when several platforms share it. */
+/**
+ * Screenshot name, with what tells it from the others of that name appended:
+ * its target (`linux / chrome`) when several targets share the name and, when
+ * entries of one target still share it (the same name in two test files), the
+ * test file as well. It is what people type to pick an entry, so entries that
+ * cannot be told apart stay ambiguous and are never guessed.
+ */
 export const displayName = (entry: MergedEntry, run: MergedRun) => {
   const same = run.entries.filter((e) => e.entry.name === entry.entry.name);
-  return same.length > 1 && platformLabel(entry.entry)
-    ? `${entry.entry.name} (${platformLabel(entry.entry)})`
+  if (same.length < 2) return entry.entry.name;
+  const label = entryTargetLabel(entry);
+  const clash = same.filter((e) => entryTargetLabel(e) === label).length > 1;
+  const detail = [label, clash ? entryTestFile(entry) : null].filter(Boolean);
+  return detail.length
+    ? `${entry.entry.name} (${detail.join(', ')})`
     : entry.entry.name;
 };
 
@@ -123,8 +135,20 @@ const statusCell = (entry: MergedEntry, ctx: ReportContext) => {
   return `${STATUS_ICON[entry.entry.status]} ${STATUS_LABEL[entry.entry.status]}`;
 };
 
-const testCell = (entry: MergedEntry) =>
-  `${escapeCell(code(entry.entry.test.file))}<br>${mdText(entry.entry.test.titlePath.join(' › '), 300)}`;
+/** The test file and title of an entry; `–` when the producer did not record a test. */
+const testCell = (entry: MergedEntry) => {
+  const { test } = entry.entry;
+  const file = entryTestFile(entry);
+  return test && file
+    ? `${escapeCell(code(file))}<br>${mdText(test.titlePath.join(' › '), 300)}`
+    : '–';
+};
+
+/** The largest diff ratio the entry may have; `–` when the producer did not record one. */
+const maxRatio = (entry: MergedEntry) => {
+  const { maxDiffRatio } = entry.entry.comparison;
+  return maxDiffRatio === undefined ? '–' : percent(maxDiffRatio);
+};
 
 export const headline = (ctx: ReportContext) => {
   const { counts } = ctx.run;
@@ -141,6 +165,7 @@ export const headline = (ctx: ReportContext) => {
   if (counts.created > 0) parts.push(`${counts.created} new`);
   if (counts.updated > 0) parts.push(`${counts.updated} updated`);
   if (counts.approved > 0) parts.push(`${counts.approved} approved locally`);
+  if (ctx.run.entries.length === 0) return 'no screenshots in this run';
   parts.push(`${counts.passed} passed`);
   return parts.join(', ');
 };
@@ -169,7 +194,7 @@ const notes = (ctx: ReportContext) => {
       );
     } else if (entry.collidesWith.length > 0) {
       lines.push(
-        `${code(displayName(entry, ctx.run))} shares its baseline file with another platform; approve it on its own, not with "Approve all".`,
+        `${code(displayName(entry, ctx.run))} shares its baseline file with another target; approve it on its own, not with "Approve all".`,
       );
     } else if (
       ctx.unfamiliar?.has(entry.keyHash) &&
@@ -190,10 +215,17 @@ const notes = (ctx: ReportContext) => {
       .join(
         ', ',
       )}${entries.length > 5 ? `, and ${entries.length - 5} more` : ''}`;
-  const withoutCi = unapproved.filter((e) => !e.source.manifest.ci);
-  if (withoutCi.length) {
+  const unbound = new Map<string, MergedEntry[]>();
+  for (const e of unapproved) {
+    const missing = unboundFields(e).join('\u0000');
+    if (missing) unbound.set(missing, [...(unbound.get(missing) ?? []), e]);
+  }
+  for (const [missing, entries] of unbound) {
+    const fields = missing.split('\u0000');
     lines.push(
-      `${listed(withoutCi)}: the manifest has no \`ci\` block, so it is not bound to this run by the manifest; it is bound by the run check.`,
+      fields[0] === 'ci'
+        ? `${listed(entries)}: the manifest has no \`ci\` block, so it is not bound to this run by the manifest; it is bound by the run check.`
+        : `${listed(entries)}: the manifest does not say ${fields.map((f) => `\`${f}\``).join(', ')}, so it is not bound to this run by the manifest in that respect; it is bound by the run check.`,
     );
   }
   const withoutHash = unapproved.filter((e) => !e.entry.hashes?.actual);
@@ -213,13 +245,15 @@ const notes = (ctx: ReportContext) => {
 };
 
 const runner = (ctx: ReportContext) => {
-  const r = ctx.run.sources[0]?.manifest.runner;
+  const first = ctx.run.sources[0]?.manifest;
+  const r = first?.runner;
   if (!r) return '';
+  const browser = first?.target?.browser;
   const bits = [
     r.name,
     r.version,
-    r.browser?.name,
-    r.browser?.version && `v${r.browser.version}`,
+    browser?.name,
+    browser?.version && `v${browser.version}`,
   ]
     .filter(Boolean)
     .join(' ');
@@ -235,11 +269,13 @@ export const renderCheckSummary = (
     .filter((e) => e.entry.status !== 'passed')
     .map(
       (e) =>
-        `| ${escapeCell(code(displayName(e, ctx.run)))} | ${testCell(e)} | ${statusCell(e, ctx)} | ${percent(e.entry.comparison.diffRatio)} / ${percent(e.entry.comparison.threshold)} | ${mdText(platformLabel(e.entry) || '–', 120)} | ${escapeCell(baselineTarget(e))} |`,
+        `| ${escapeCell(code(displayName(e, ctx.run)))} | ${testCell(e)} | ${statusCell(e, ctx)} | ${percent(e.entry.comparison.diffRatio)} / ${maxRatio(e)} | ${mdText(entryTargetLabel(e) || '–', 120)} | ${escapeCell(baselineTarget(e))} |`,
     );
   const table = rows.length
-    ? `| screenshot | test | status | diff / threshold | platform | baseline file |\n| --- | --- | --- | --- | --- | --- |\n${rows.join('\n')}`
-    : 'Every comparison passed.';
+    ? `| screenshot | test | status | diff / threshold | target | baseline file |\n| --- | --- | --- | --- | --- | --- |\n${rows.join('\n')}`
+    : ctx.run.entries.length === 0
+      ? 'The manifest lists no screenshots, so there is nothing to compare or approve.'
+      : 'Every comparison passed.';
   const summary = `[Run](${ctx.runUrl})${runner(ctx)} · commit ${ctx.headSha.slice(0, 7)}\n\n${table}\n${notes(ctx)}${footer(ctx)}`;
   const text = ctx.run.needsHuman.length
     ? `Approve from the buttons on this check, or comment \`/${commandHint(ctx)}\` (all) or \`/${commandHint(ctx)} \`name\` …\` (some) on the pull request.`
@@ -255,7 +291,7 @@ export const renderPerImageCheck = (
   const approval = ctx.approved?.[entry.keyHash];
   const title = approval
     ? `Approved by @${approval.by} in ${approval.sha.slice(0, 7)}`
-    : `${STATUS_LABEL[entry.entry.status]} · diff ${percent(entry.entry.comparison.diffRatio)} (threshold ${percent(entry.entry.comparison.threshold)})`;
+    : `${STATUS_LABEL[entry.entry.status]} · diff ${percent(entry.entry.comparison.diffRatio)} (threshold ${maxRatio(entry)})`;
   const urls = ctx.images(entry);
   const images = urls
     ? ['baseline', 'diff', 'actual']
@@ -266,7 +302,7 @@ export const renderPerImageCheck = (
   const location = ctx.unfamiliar?.has(entry.keyHash)
     ? ' (new baseline in a directory without any screenshots yet; not part of "Approve all")'
     : '';
-  const summary = `${testCell(entry).replace('<br>', ' › ')}\n\nbaseline file: ${baselineTarget(entry)}${location}\n\n${mdText(entry.entry.message, 1000)}\n\n${images}`;
+  const summary = `${testCell(entry).replace('<br>', ' › ')}\n\nbaseline file: ${baselineTarget(entry)}${location}\n\n${mdText(entry.entry.message ?? '', 1000)}\n\n${images}`;
   return { title, summary };
 };
 
@@ -303,7 +339,7 @@ export const renderComment = (ctx: ReportContext): string => {
     lines.push(
       `#### ${code(displayName(entry, ctx.run))} · ${statusCell(entry, ctx)}`,
       '',
-      `${testCell(entry).replace('<br>', ' › ')} · diff ${percent(entry.entry.comparison.diffRatio)}, threshold ${percent(entry.entry.comparison.threshold)}${platformLabel(entry.entry) ? ` · ${mdText(platformLabel(entry.entry), 120)}` : ''}`,
+      `${testCell(entry).replace('<br>', ' › ')} · diff ${percent(entry.entry.comparison.diffRatio)}, threshold ${maxRatio(entry)}${entryTargetLabel(entry) ? ` · ${mdText(entryTargetLabel(entry), 120)}` : ''}`,
       '',
       `baseline file: ${baselineTarget(entry)}${ctx.unfamiliar?.has(entry.keyHash) ? ' ⚠️ new location, see the notes' : ''}`,
       '',

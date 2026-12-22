@@ -1,4 +1,4 @@
-import { MANIFEST_FILE_GLOB } from '@pixsame/manifest';
+import { MANIFEST_FILE_GLOB } from 'visual-regression-manifest';
 import { z } from 'zod';
 
 /** Name of the per-repository config file, read from `.github/` on the default branch. */
@@ -13,12 +13,13 @@ export const configSchema = z.strictObject({
    * Glob (picomatch) matched against file paths inside the artifact zip. The
    * default finds every file named by the manifest standard
    * (`visual-regression-manifest[.<label>].json`), which is what
-   * `@frsource/cypress-plugin-visual-regression-diff` 4.3+ writes.
+   * `@pixsame/cypress-plugin-visual-regression-diff` and
+   * `@pixsame/playwright-visual-regression-diff` write.
    */
   manifestGlob: z.string().min(1).default(MANIFEST_FILE_GLOB),
   /**
-   * Directory of the Cypress project inside the repository, for manifests that
-   * do not carry `ci.workspace` (monorepos). Empty string = repository root.
+   * Directory of the manifest inside the repository, for manifests that do not
+   * carry `projectDir` (monorepos). Empty string = repository root.
    */
   projectRoot: z.string().default(''),
   /** Slash command name, used as `/<commentCommand> [names…]`; `/pixsame approve [names…]` always works too. */

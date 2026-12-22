@@ -8,6 +8,7 @@ import {
   appComment,
   createTestProbot,
   entry,
+  manifest,
   failingArtifactZip,
   fetchZip,
   HEAD_SHA,
@@ -15,7 +16,6 @@ import {
   mockArtifact,
   mockAuth,
   mockWorkflowRun,
-  manifest,
   mockNoConfig,
   OTHER_SHA,
   pull,
@@ -27,7 +27,7 @@ import { parseCommand, tokenize } from './issue-comment.js';
 beforeAll(() => nock.disableNetConnect());
 afterEach(() => nock.cleanAll());
 
-const HASH = keyHash(entryKey(entry()));
+const HASH = keyHash(entryKey(entry(), manifest()));
 const BASELINE = 'cypress/e2e/__image_snapshots__/home_#0.png';
 const marker = renderMarker({
   runId: 555,
@@ -304,8 +304,8 @@ describe('issue_comment.created', () => {
               },
               diff: { path: null },
             },
-            platform: {
-              os: 'darwin',
+            target: {
+              os: { name: 'darwin' },
               arch: 'arm64',
               browser: { name: 'chrome', version: '130' },
             },

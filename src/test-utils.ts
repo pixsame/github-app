@@ -5,9 +5,11 @@ import path from 'node:path';
 import { crc32 } from 'node:zlib';
 import {
   getManifestFileName,
+  MANIFEST_SPEC_VERSION,
+  summarize,
   type Manifest,
   type ManifestEntry,
-} from '@pixsame/manifest';
+} from 'visual-regression-manifest';
 import { strToU8, zipSync } from 'fflate';
 import nock from 'nock';
 import { Probot, ProbotOctokit, type ApplicationFunction } from 'probot';
@@ -117,33 +119,27 @@ export const entry = (
 ): ManifestEntry => ({
   name: 'home_#0',
   test: {
-    file: 'cypress/e2e/home.cy.ts',
+    filePath: '../e2e/home.cy.ts',
     titlePath: ['home', 'renders'],
     retry: 0,
   },
   status: 'failed',
-  comparison: { diffRatio: 0.12, threshold: 0.01 },
+  comparison: { diffRatio: 0.12, maxDiffRatio: 0.01 },
   images: {
     baseline: {
-      path: 'cypress/e2e/__image_snapshots__/home_#0.png',
+      path: '../e2e/__image_snapshots__/home_#0.png',
       width: 10,
       height: 10,
     },
     actual: {
-      path: 'cypress/e2e/__image_snapshots__/home_#0.actual.png',
+      path: '../e2e/__image_snapshots__/home_#0.actual.png',
       width: 10,
       height: 10,
     },
-    diff: { path: 'cypress/e2e/__image_snapshots__/home_#0.diff.png' },
+    diff: { path: '../e2e/__image_snapshots__/home_#0.diff.png' },
   },
   baselineWritten: false,
   recordedAt: '2026-09-22T10:00:00.000Z',
-  platform: {
-    os: 'linux',
-    arch: 'x64',
-    browser: { name: 'electron', version: '130' },
-  },
-  viewport: { width: 1000, height: 660 },
   message:
     'Image diff factor (12%) is bigger than maximum threshold option 1%.',
   ...overrides,
@@ -153,15 +149,16 @@ export const manifest = (
   entries: ManifestEntry[] = [entry()],
   overrides: Partial<Manifest> = {},
 ): Manifest => ({
-  version: 1,
+  reportFormat: 'visual-regression-manifest',
+  specVersion: MANIFEST_SPEC_VERSION,
   createdAt: '2026-09-22T10:00:00.000Z',
   updatedAt: '2026-09-22T10:03:00.000Z',
-  projectRoot: '/home/runner/work/r/r',
-  platform: { os: 'linux', arch: 'x64' },
+  projectDir: 'cypress/screenshots',
+  host: { os: { name: 'linux' }, arch: 'x64' },
   ci: {
     provider: 'github',
-    repository: 'o/r',
-    sha: 'c'.repeat(40),
+    repositoryName: 'o/r',
+    commit: 'c'.repeat(40),
     ref: 'refs/pull/7/merge',
     pullRequest: {
       number: 7,
@@ -169,17 +166,19 @@ export const manifest = (
       headRef: 'feat/x',
       baseRef: 'main',
     },
-    runId: '555',
+    buildId: '555',
     runAttempt: '1',
-    workspace: '/home/runner/work/r/r',
   },
-  options: {},
-  runner: {
-    name: 'cypress',
-    version: '16.1.0',
-    testingType: 'e2e',
+  tool: { name: '@pixsame/cypress-plugin-visual-regression-diff' },
+  runner: { name: 'cypress', version: '16.1.0' },
+  target: {
+    kind: 'browser',
+    os: { name: 'linux' },
+    arch: 'x64',
     browser: { name: 'electron', version: '130' },
+    viewport: { width: 1000, height: 660 },
   },
+  summary: summarize(entries),
   entries,
   ...overrides,
 });

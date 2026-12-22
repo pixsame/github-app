@@ -1,0 +1,325 @@
+{
+  "reportFormat": "visual-regression-manifest",
+  "specVersion": "1.0.0-beta.3",
+  "createdAt": "2026-12-21T23:32:52.495Z",
+  "updatedAt": "2026-12-21T23:32:53.800Z",
+  "projectDir": "cypress/screenshots",
+  "host": {
+    "os": {
+      "name": "linux",
+      "release": "6.8.0-1017-azure",
+      "version": "Debian GNU/Linux - 13"
+    },
+    "arch": "arm64"
+  },
+  "ci": {
+    "provider": "github",
+    "repositoryName": "o/r",
+    "repositoryUrl": "https://github.com/o/r",
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "ref": "refs/pull/7/merge",
+    "branchName": "feat/x",
+    "pullRequest": {
+      "number": 7,
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "headRef": "feat/x"
+    },
+    "event": "pull_request",
+    "buildId": "555",
+    "buildName": "ci",
+    "buildUrl": "https://github.com/o/r/actions/runs/555/attempts/1",
+    "runAttempt": "1",
+    "job": "test",
+    "serverUrl": "https://github.com"
+  },
+  "tool": {
+    "name": "@pixsame/cypress-plugin-visual-regression-diff",
+    "version": "1.0.0-canary-20261221-ptsx561l",
+    "config": {}
+  },
+  "runner": {
+    "name": "cypress",
+    "version": "16.5.1",
+    "baseUrl": null,
+    "specs": ["../e2e/home.cy.js"],
+    "configFile": "../../cypress.config.js",
+    "extra": {
+      "cypress": {
+        "testingType": "e2e",
+        "mode": "run",
+        "specPattern": "cypress/e2e/**/*.cy.{js,jsx,ts,tsx}",
+        "retries": {
+          "runMode": 0,
+          "openMode": 0
+        }
+      }
+    }
+  },
+  "target": {
+    "kind": "browser",
+    "os": {
+      "name": "linux"
+    },
+    "arch": "arm64",
+    "browser": {
+      "name": "electron",
+      "version": "150.0.7871.250",
+      "family": "chromium",
+      "headless": true
+    },
+    "viewport": {
+      "width": 400,
+      "height": 300
+    }
+  },
+  "summary": {
+    "entries": 2,
+    "passed": 1,
+    "failed": 1,
+    "missingBaseline": 0,
+    "created": 0,
+    "updated": 0,
+    "approved": 0,
+    "needsHuman": 1
+  },
+  "entries": [
+    {
+      "name": "bad page_#0",
+      "test": {
+        "filePath": "../e2e/home.cy.js",
+        "titlePath": ["pages", "bad page"],
+        "retry": 0
+      },
+      "status": "failed",
+      "comparison": {
+        "diffRatio": 1,
+        "maxDiffRatio": 0.01,
+        "colorThreshold": 0.1,
+        "colorMetric": "yiq",
+        "engine": {
+          "name": "pixelmatch"
+        }
+      },
+      "images": {
+        "baseline": {
+          "path": "../e2e/__image_snapshots__/bad page_#0.png",
+          "width": 100,
+          "height": 50
+        },
+        "actual": {
+          "path": "../e2e/__image_snapshots__/bad page_#0.actual.png",
+          "width": 100,
+          "height": 50
+        },
+        "diff": {
+          "path": "../e2e/__image_snapshots__/bad page_#0.diff.png"
+        }
+      },
+      "baselineWritten": false,
+      "recordedAt": "2026-12-21T23:32:53.800Z",
+      "duration": 13,
+      "target": {
+        "kind": "browser",
+        "os": {
+          "name": "linux"
+        },
+        "arch": "arm64",
+        "browser": {
+          "name": "electron",
+          "version": "150.0.7871.250",
+          "family": "chromium",
+          "headless": true
+        },
+        "viewport": {
+          "width": 400,
+          "height": 300
+        }
+      },
+      "extra": {
+        "pixsame": {
+          "options": {
+            "imagesPath": "{spec_path}/__image_snapshots__",
+            "title": "bad page",
+            "createMissingImages": true,
+            "updateImages": false,
+            "forceDeviceScaleFactor": true,
+            "screenshotConfig": {}
+          },
+          "analysis": {
+            "version": 4,
+            "label": "content-change",
+            "description": "One area changed: 100x50 px at x=0, y=0.",
+            "regions": [
+              {
+                "x": 0,
+                "y": 0,
+                "width": 100,
+                "height": 50,
+                "area": 5000,
+                "fillRatio": 1,
+                "kind": "block",
+                "hash": "0101010001010100"
+              }
+            ],
+            "speckRatio": 0,
+            "layout": {
+              "moves": [],
+              "causes": [
+                "look div (background-color rgb(0, 153, 255) → rgb(255, 51, 0))"
+              ],
+              "explained": 0,
+              "unexplained": []
+            },
+            "environment": {
+              "baseline": {
+                "os": "linux",
+                "browser": "electron",
+                "browserVersion": "150.0.7871.250"
+              },
+              "actual": {
+                "os": "linux",
+                "browser": "electron",
+                "browserVersion": "150.0.7871.250"
+              }
+            },
+            "bundleKey": "change:100x50:0101010001010100",
+            "facts": [
+              {
+                "type": "element",
+                "kinds": ["look"],
+                "element": "div",
+                "rect": [0, 0, 100, 50],
+                "styles": [
+                  {
+                    "property": "background-color",
+                    "before": "rgb(0, 153, 255)",
+                    "after": "rgb(255, 51, 0)"
+                  }
+                ],
+                "text": "div: background-color rgb(0, 153, 255) → rgb(255, 51, 0)"
+              }
+            ],
+            "scale": 1
+          }
+        },
+        "visualRegressionCompare": {
+          "diffPixels": 5000,
+          "reason": {
+            "code": "above-limit",
+            "diffPixels": 5000,
+            "diffRatio": 1,
+            "maxDiffRatio": 0.01,
+            "baselineSize": {
+              "width": 100,
+              "height": 50
+            },
+            "actualSize": {
+              "width": 100,
+              "height": 50
+            }
+          }
+        }
+      },
+      "renderer": {
+        "backend": "native",
+        "browser": "electron",
+        "browserVersion": "150.0.7871.250"
+      },
+      "hashes": {
+        "baseline": "14e5ea270c95606bb971a66f7830af92da5bec3e8f59af159e633b0151d04914",
+        "actual": "c07f7fc5c51830e362ebe7c1110e206aa031726f3aa01a2e8a2eade4ac161ecb",
+        "diff": "95b9821b7ddcad6a2c3c84a2eae4e10ff7c74173c25e0d4e25e398671fc4a049"
+      },
+      "message": "5000 pixels (100%) differ; the limit is 1%. One area changed: 100x50 px at x=0, y=0.\nWhat changed:\n  - div: background-color rgb(0, 153, 255) → rgb(255, 51, 0)"
+    },
+    {
+      "name": "ok page_#0",
+      "test": {
+        "filePath": "../e2e/home.cy.js",
+        "titlePath": ["pages", "ok page"],
+        "retry": 0
+      },
+      "status": "passed",
+      "comparison": {
+        "diffRatio": 0,
+        "maxDiffRatio": 0.01,
+        "colorThreshold": 0.1,
+        "colorMetric": "yiq",
+        "engine": {
+          "name": "pixelmatch"
+        }
+      },
+      "images": {
+        "baseline": {
+          "path": "../e2e/__image_snapshots__/ok page_#0.png",
+          "width": 100,
+          "height": 50
+        },
+        "actual": {
+          "path": null
+        },
+        "diff": {
+          "path": null
+        }
+      },
+      "baselineWritten": false,
+      "recordedAt": "2026-12-21T23:32:53.663Z",
+      "duration": 10,
+      "target": {
+        "kind": "browser",
+        "os": {
+          "name": "linux"
+        },
+        "arch": "arm64",
+        "browser": {
+          "name": "electron",
+          "version": "150.0.7871.250",
+          "family": "chromium",
+          "headless": true
+        },
+        "viewport": {
+          "width": 400,
+          "height": 300
+        }
+      },
+      "extra": {
+        "pixsame": {
+          "options": {
+            "imagesPath": "{spec_path}/__image_snapshots__",
+            "title": "ok page",
+            "createMissingImages": true,
+            "updateImages": false,
+            "forceDeviceScaleFactor": true,
+            "screenshotConfig": {}
+          }
+        },
+        "visualRegressionCompare": {
+          "diffPixels": 0,
+          "reason": {
+            "code": "identical",
+            "diffPixels": 0,
+            "diffRatio": 0,
+            "maxDiffRatio": 0.01,
+            "baselineSize": {
+              "width": 100,
+              "height": 50
+            },
+            "actualSize": {
+              "width": 100,
+              "height": 50
+            }
+          }
+        }
+      },
+      "renderer": {
+        "backend": "native",
+        "browser": "electron",
+        "browserVersion": "150.0.7871.250"
+      },
+      "hashes": {
+        "baseline": "14e5ea270c95606bb971a66f7830af92da5bec3e8f59af159e633b0151d04914"
+      },
+      "message": "Identical to the baseline."
+    }
+  ]
+}

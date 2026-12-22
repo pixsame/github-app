@@ -11,6 +11,7 @@ import {
   checkSnapshotDirs,
   MAX_PNG_DIMENSION,
   oneLine,
+  unboundFields,
 } from './approval-guard.js';
 import { mergeManifests, type MergedEntry } from './manifest.js';
 import { entry, HEAD_SHA, manifest, OTHER_SHA, png } from './test-utils.js';
@@ -129,32 +130,38 @@ describe('checkEntryPaths', () => {
     expect(checkEntryPaths(merged('shots/home.png'))).toBeNull();
   });
 
-  it('refuses a project-relative path that climbs out of its project directory, even when it stays in the repository', () => {
-    // projectDir `app`, `../other/x.png` normalises to `other/x.png` inside the repo
-    const m = merged('../other/x.png', {
-      projectRoot: '/w/app',
-      ci: {
-        provider: 'github',
-        repository: 'o/r',
-        workspace: '/w',
-        runId: '555',
-      },
-    });
-    expect(m.repoPaths.baseline).toBe('other/x.png');
-    expect(checkEntryPaths(m)).toMatch(/`\.\.`/);
+  it('allows a path that climbs out of the manifest directory but stays in the repository', () => {
+    // manifest in `cypress/screenshots`, as the writers emit it
+    const m = merged('../e2e/__image_snapshots__/home.png');
+    expect(m.repoPaths.baseline).toBe(
+      'cypress/e2e/__image_snapshots__/home.png',
+    );
+    expect(checkEntryPaths(m)).toBeNull();
+    expect(checkEntryPaths(merged('./shots/home.png'))).toBeNull();
+  });
+
+  it('refuses `..` after a plain segment and paths that leave the repository', () => {
+    expect(checkEntryPaths(merged('a/../../x.png'))).toMatch(/`\.\.`/);
+    const outside = merged('../../../x.png');
+    expect(outside.repoPaths.baseline).toBeNull();
+    expect(checkEntryPaths(outside)).toEqual(expect.any(String));
+  });
+
+  it('refuses backslashes, drive letters and control characters in the manifest path', () => {
+    expect(checkEntryPaths(merged('a\\b.png'))).toMatch(/backslash/);
+    expect(checkEntryPaths(merged('C:/x.png'))).toMatch(/absolute/);
+    expect(checkEntryPaths(merged('a\n.png'))).toMatch(/control/);
   });
 
   it('refuses a project directory that points into .github', () => {
-    const m = merged('x.png', {
-      projectRoot: '/w/.github/workflows',
-      ci: {
-        provider: 'github',
-        repository: 'o/r',
-        workspace: '/w',
-        runId: '555',
-      },
-    });
+    const m = merged('x.png', { projectDir: '.github/workflows' });
     expect(m.repoPaths.baseline).toBe('.github/workflows/x.png');
+    expect(checkEntryPaths(m)).toMatch(/dot/);
+  });
+
+  it('refuses a baseline that climbs into .github from a project directory', () => {
+    const m = merged('../../.github/x.png');
+    expect(m.repoPaths.baseline).toBe('.github/x.png');
     expect(checkEntryPaths(m)).toMatch(/dot/);
   });
 });
@@ -189,6 +196,51 @@ describe('checkEntryBinding', () => {
     expect(
       checkEntryBinding(merged('a.png', { ci: null }), expected),
     ).toBeNull();
+  });
+
+  it('skips what the manifest does not say and still checks the rest', () => {
+    const ci = { provider: 'github' as const };
+    expect(checkEntryBinding(merged('a.png', { ci }), expected)).toBeNull();
+    expect(
+      checkEntryBinding(
+        merged('a.png', { ci: { ...ci, buildId: '556' } }),
+        expected,
+      ),
+    ).toMatch(/run 556/);
+  });
+
+  it('reads the repository from ci.repositoryUrl when there is no repositoryName', () => {
+    const at = (repositoryUrl: string) =>
+      checkEntryBinding(
+        merged('a.png', { ci: { provider: 'github', repositoryUrl } }),
+        expected,
+      );
+    expect(at('https://github.com/o/r')).toBeNull();
+    expect(at('https://github.com/o/r.git')).toBeNull();
+    expect(at('git@github.com:O/R.git')).toBeNull();
+    expect(at('https://github.com/x/y')).toMatch(/belongs to x\/y/);
+  });
+});
+
+describe('unboundFields', () => {
+  it('names what the manifest does not say', () => {
+    expect(unboundFields(merged('a.png'))).toEqual([]);
+    expect(unboundFields(merged('a.png', { ci: null }))).toEqual(['ci']);
+    expect(
+      unboundFields(merged('a.png', { ci: { provider: 'github' } })),
+    ).toEqual(['ci.repositoryName', 'ci.buildId', 'ci.pullRequest.headSha']);
+    expect(
+      unboundFields(
+        merged('a.png', {
+          ci: {
+            provider: 'github',
+            repositoryUrl: 'https://github.com/o/r',
+            buildId: '1',
+            pullRequest: { number: 1, headSha: HEAD_SHA },
+          },
+        }),
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -302,7 +354,9 @@ describe('checkSnapshotDirs', () => {
   });
 
   it('is applied by checkEntryPaths', () => {
-    expect(checkEntryPaths(merged('shots/home.png'), ['shots'])).toBeNull();
+    expect(
+      checkEntryPaths(merged('shots/home.png'), ['cypress/screenshots/shots']),
+    ).toBeNull();
     expect(checkEntryPaths(merged('shots/home.png'), ['other'])).toMatch(
       /snapshotDirs/,
     );

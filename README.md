@@ -1,12 +1,19 @@
 # pixsame for GitHub
 
-Pixsame is the umbrella name for the visual regression tooling, and this is its GitHub App. A small [Probot](https://probot.github.io/) app that turns the [run manifest](https://github.com/pixsame/cypress-plugin-visual-regression-diff/tree/main/packages/visual-regression-manifest) written by `@frsource/cypress-plugin-visual-regression-diff` (4.3 and later, see [its README](../cypress-plugin-visual-regression-diff/README.md#run-manifest-ci-integration)) into a pull request review flow:
+Pixsame is the umbrella name for the visual regression tooling, and this is its GitHub App. A small [Probot](https://probot.github.io/) app that turns the [run manifest](https://visual-regression.dev/manifest) (format `1.0.0-beta.3`) written by [`@pixsame/cypress-plugin-visual-regression-diff`](https://www.npmjs.com/package/@pixsame/cypress-plugin-visual-regression-diff) or [`@pixsame/playwright-visual-regression-diff`](https://www.npmjs.com/package/@pixsame/playwright-visual-regression-diff) into a pull request review flow. Both packages write the manifest through [`visual-regression-manifest`](https://www.npmjs.com/package/visual-regression-manifest). Releases that write it are not out yet: the `latest` tags of both packages predate it, and only their `canary` builds (which depend on `visual-regression-manifest` 1.0.0-beta.5) do.
 
 - when a workflow run finishes, it downloads the artifact with the manifest and the PNGs, and posts a **check run** (failure when any screenshot needs a look) plus **one comment** on the PR with old / diff / new thumbnails;
 - a reviewer approves a screenshot with the **Approve** button on its check run, all of them with **Approve all**, or by commenting `/pixsame approve` (optionally followed by names; `/approve-visuals` works too). A new baseline in a directory that holds no `.png` yet (and is not below `snapshotDirs`) is left out of "approve all" and a bare `/pixsame approve`; approve it by name or with its own button;
 - approving copies the run's `.actual.png` bytes over the baseline file and pushes **one commit** to the PR branch. Nothing is re-rendered; the image the reviewer saw is the image that lands in git.
 
-The app is runner-agnostic: it reads the manifest through [`@pixsame/manifest`](https://github.com/pixsame/cypress-plugin-visual-regression-diff/tree/main/packages/visual-regression-manifest) and knows nothing about Cypress, so anything that writes that format works with it unchanged: the Playwright sibling once it ships, Playwright's own `toHaveScreenshot` output through the package's `fromPlaywrightReport` converter, and any tool that leaves baseline / actual / diff images behind through `fromImageTriples`. That last converter is also the bridge for plugin versions before 4.3, which write no manifest: a small script in the workflow can turn the `__image_snapshots__` directories into a manifest and upload it with the artifact.
+The app is runner-agnostic: it reads the manifest through [`visual-regression-manifest`](https://github.com/visual-regression/visual-regression/tree/main/packages/visual-regression-manifest) (pinned to `1.0.0-beta.5`, whose format version is `1.0.0-beta.3`) and knows nothing about Cypress or Playwright, so anything that writes that format works with it unchanged. Tools without a manifest of their own can get one from the package's converters (`fromPlaywrightReport` for Playwright's own `toHaveScreenshot` output, `fromImageTriples` for any tool that leaves baseline / actual / diff images behind): a small script in the workflow writes the manifest and uploads it with the artifact.
+
+The format is a pre-release and its version has to match exactly: a manifest of another format version (including the `version: 1` shape of the earlier, never published `visual-regression-manifest`) is reported as unreadable in the run's notes, not approved. The app is bumped together with the packages that write the manifest.
+
+How the manifest maps onto what the app does:
+
+- Image and test paths are relative to the manifest file (and may start with `../`). The manifest's `projectDir` says where its directory sits in the repository; the app joins the two to find the file that approving overwrites. Paths that leave the repository are not approvable.
+- Screenshots of one name taken in different places are told apart by the entry's `target` (its own over the run's), its `variant` and its `renderer`, and labelled `linux / chrome` in reports and in the names that `/pixsame approve` accepts.
 
 ## Using it in your repository
 
@@ -26,13 +33,30 @@ The app is runner-agnostic: it reads the manifest through [`@pixsame/manifest`](
 
    Keep `pluginVisualRegressionUpdateImages` off in that job; the app needs the `.actual.png` and `.diff.png` files the plugin leaves behind for failed comparisons.
 
+   With `@pixsame/playwright-visual-regression-diff` every worker writes its own manifest next to the test results (by default `test-results/visual-regression-manifest.playwright.w<n>.json`); the app merges them:
+
+   ```yaml
+   - run: npx playwright test
+   - uses: actions/upload-artifact@v4
+     if: always()
+     with:
+       name: visual-regression
+       path: |
+         test-results/visual-regression-manifest.*.json
+         tests/**/__image_snapshots__/**
+   ```
+
+   The writer leaves `<name>.actual.png` and `<name>.diff.png` of a failed comparison next to the baseline (default `imagesPath`: `{spec_path}/__image_snapshots__`); upload whatever your `imagesPath` resolves to. For Playwright's own `toHaveScreenshot()` output (converted with `fromPlaywrightReport`) add `test-results/**/*.png` and `tests/**/*-snapshots/**`.
+
+   Upload the images so that their position relative to the manifest is kept (one `upload-artifact` step with all the paths, as above). When the images come in other artifacts or from another root, the app falls back to matching their repository path against the files of every artifact.
+
 3. Optionally add `.github/pixsame.yml` (read from the default branch):
 
    ```yaml
    version: 1 # optional; the only schema version so far
    artifacts: ['visual-regression'] # artifact name globs, default ['**']
    manifestGlob: '**/*visual-regression-manifest*.json' # picomatch, matched against paths inside the artifact zip
-   projectRoot: '' # Cypress project dir inside the repo, for manifests without ci.workspace (monorepos)
+   projectRoot: '' # directory of the manifest file inside the repo, for manifests without projectDir (monorepos)
    commentCommand: approve-visuals # /approve-visuals [names…]; /pixsame approve [names…] and /regenerate-visuals are always accepted too
    snapshotDirs: [] # optional allow-list of directories baselines may be written to, e.g. ['cypress/e2e']; empty = no restriction
    perImageChecks: 10 # check runs with an "Approve" button per failed screenshot, 0 disables
@@ -46,7 +70,7 @@ The app is runner-agnostic: it reads the manifest through [`@pixsame/manifest`](
 ### Approving
 
 - Buttons: the summary check run `pixsame` has **Approve all** and **Refresh report**; each failed screenshot (up to `perImageChecks`) has its own `pixsame: <name>` check run with **Approve**.
-- Comments: `/pixsame approve` (or `/approve-visuals`) approves everything that needs a look, `` /pixsame approve `home page renders_#0` `` approves the named ones (backticks or quotes keep spaces together; when several platforms share a name, use `` `name (linux / chrome)` ``; a screenshot rendered by something other than the test browser carries that renderer too, e.g. `` `name (linux / electron (docker chromium))` ``).
+- Comments: `/pixsame approve` (or `/approve-visuals`) approves everything that needs a look, `` /pixsame approve `home page renders_#0` `` approves the named ones (backticks or quotes keep spaces together; when several targets share a name, use `` `name (linux / chrome)` ``; a screenshot rendered by something other than the test browser carries that renderer too, e.g. `` `name (linux / electron (docker chromium))` ``).
 - The manifest's `renderer` block is honoured: entries of the same screenshot rendered by different renderers are reported and approved separately, and a run in which the plugin fell back to the local browser (`renderer.fallback: true`) gets a note in the report, because those pixels will drift against baselines made with the pinned renderer.
 - Only users with write access can approve. The app reacts with 👀 when it starts, 🚀 when it committed, 😕 when it could not, and replies with the reason.
 - The report belongs to a commit. Once the branch moves on, the app refuses to approve from the old report and waits for the new run.

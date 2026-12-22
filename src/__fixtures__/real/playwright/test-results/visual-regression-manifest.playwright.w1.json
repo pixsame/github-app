@@ -1,0 +1,231 @@
+{
+  "reportFormat": "visual-regression-manifest",
+  "specVersion": "1.0.0-beta.3",
+  "createdAt": "2026-12-21T23:11:31.366Z",
+  "updatedAt": "2026-12-21T23:11:31.492Z",
+  "projectDir": "test-results",
+  "host": {
+    "os": {
+      "name": "darwin",
+      "release": "27.2.0"
+    },
+    "arch": "arm64"
+  },
+  "ci": {
+    "provider": "github",
+    "repositoryName": "o/r",
+    "repositoryUrl": "https://github.com/o/r",
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "ref": "refs/pull/7/merge",
+    "branchName": "feat/x",
+    "pullRequest": {
+      "number": 7,
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "headRef": "feat/x"
+    },
+    "event": "pull_request",
+    "buildId": "555",
+    "buildName": "ci",
+    "buildUrl": "https://github.com/o/r/actions/runs/555/attempts/1",
+    "runAttempt": "1",
+    "job": "test",
+    "serverUrl": "https://github.com"
+  },
+  "tool": {
+    "name": "@pixsame/playwright-visual-regression-diff",
+    "version": "0.0.0-canary-20261221-ptsx561l",
+    "config": {}
+  },
+  "runner": {
+    "name": "playwright",
+    "version": "1.66.1",
+    "baseUrl": null,
+    "configFile": "../playwright.config.ts",
+    "extra": {
+      "playwright": {
+        "mode": "run",
+        "retries": 0,
+        "testDir": "../tests",
+        "outputDir": ".",
+        "workers": 2,
+        "parallelIndex": 1,
+        "workerIndex": 1
+      }
+    }
+  },
+  "target": {
+    "kind": "browser",
+    "os": {
+      "name": "darwin"
+    },
+    "arch": "arm64",
+    "browser": {
+      "name": "chromium",
+      "version": "161.0.8219.4",
+      "headless": true
+    },
+    "viewport": {
+      "width": 400,
+      "height": 300
+    }
+  },
+  "summary": {
+    "entries": 1,
+    "passed": 0,
+    "failed": 1,
+    "missingBaseline": 0,
+    "created": 0,
+    "updated": 0,
+    "approved": 0,
+    "needsHuman": 1
+  },
+  "entries": [
+    {
+      "name": "pages bad page_#0",
+      "test": {
+        "filePath": "../tests/home.spec.ts",
+        "titlePath": ["pages", "bad page"],
+        "retry": 0
+      },
+      "status": "failed",
+      "comparison": {
+        "diffRatio": 0.041666666666666664,
+        "maxDiffRatio": 0.01,
+        "colorThreshold": 0.1,
+        "colorMetric": "yiq",
+        "engine": {
+          "name": "pixelmatch"
+        }
+      },
+      "images": {
+        "baseline": {
+          "path": "../tests/__image_snapshots__/pages bad page_#0.png",
+          "width": 400,
+          "height": 300
+        },
+        "actual": {
+          "path": "../tests/__image_snapshots__/pages bad page_#0.actual.png",
+          "width": 400,
+          "height": 300
+        },
+        "diff": {
+          "path": "../tests/__image_snapshots__/pages bad page_#0.diff.png"
+        }
+      },
+      "baselineWritten": false,
+      "recordedAt": "2026-12-21T23:11:31.463Z",
+      "duration": 52,
+      "target": {
+        "kind": "browser",
+        "os": {
+          "name": "darwin"
+        },
+        "arch": "arm64",
+        "browser": {
+          "name": "chromium",
+          "version": "161.0.8219.4",
+          "headless": true
+        },
+        "viewport": {
+          "width": 400,
+          "height": 300
+        }
+      },
+      "extra": {
+        "pixsame": {
+          "options": {
+            "imagesPath": "{spec_path}/__image_snapshots__",
+            "createMissingImages": true,
+            "updateImages": false,
+            "forceDeviceScaleFactor": false,
+            "screenshotConfig": {}
+          },
+          "analysis": {
+            "version": 4,
+            "label": "content-change",
+            "description": "One area changed: 100x50 px at x=0, y=100.",
+            "regions": [
+              {
+                "x": 0,
+                "y": 100,
+                "width": 100,
+                "height": 50,
+                "area": 5000,
+                "fillRatio": 1,
+                "kind": "block",
+                "hash": "0101010001010100"
+              }
+            ],
+            "speckRatio": 0,
+            "layout": {
+              "moves": [],
+              "causes": [
+                "look div (background-color rgb(0, 153, 255) \u2192 rgb(255, 51, 0))"
+              ],
+              "explained": 0,
+              "unexplained": []
+            },
+            "environment": {
+              "baseline": {
+                "os": "darwin",
+                "browser": "chromium",
+                "browserVersion": "161.0.8219.4"
+              },
+              "actual": {
+                "os": "darwin",
+                "browser": "chromium",
+                "browserVersion": "161.0.8219.4"
+              }
+            },
+            "bundleKey": "change:100x50:0101010001010100",
+            "facts": [
+              {
+                "type": "element",
+                "kinds": ["look"],
+                "element": "div",
+                "rect": [0, 99.59, 100, 50],
+                "styles": [
+                  {
+                    "property": "background-color",
+                    "before": "rgb(0, 153, 255)",
+                    "after": "rgb(255, 51, 0)"
+                  }
+                ],
+                "text": "div: background-color rgb(0, 153, 255) \u2192 rgb(255, 51, 0)"
+              }
+            ],
+            "scale": 1
+          }
+        },
+        "visualRegressionCompare": {
+          "diffPixels": 5000,
+          "reason": {
+            "code": "above-limit",
+            "diffPixels": 5000,
+            "diffRatio": 0.041666666666666664,
+            "maxDiffRatio": 0.01,
+            "baselineSize": {
+              "width": 400,
+              "height": 300
+            },
+            "actualSize": {
+              "width": 400,
+              "height": 300
+            }
+          }
+        }
+      },
+      "renderer": {
+        "backend": "native",
+        "browser": "chromium",
+        "browserVersion": "161.0.8219.4"
+      },
+      "hashes": {
+        "baseline": "e53bbe66a4cef377c2c98d252de5973aeddd41f0bb68bb8ad07785d428e98da9",
+        "actual": "350f732e38443c0c11aec693c2cc4825ce1c2d2ff8289a283287b05674936108",
+        "diff": "b1977b9b97c61fb371152c7226a2cfa81006422b949f4694de270fac461e57f7"
+      },
+      "message": "5000 pixels (4.17%) differ; the limit is 1%. One area changed: 100x50 px at x=0, y=100.\nWhat changed:\n  - div: background-color rgb(0, 153, 255) \u2192 rgb(255, 51, 0)"
+    }
+  ]
+}

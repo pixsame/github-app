@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import nock from 'nock';
 import { ProbotOctokit } from 'probot';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -152,6 +155,73 @@ describe('loadRun', () => {
       kind: 'no-manifest',
       warnings: [expect.stringContaining('could not be read')],
     });
+  });
+
+  it('merges the per-worker manifests of a Playwright run and finds their images', async () => {
+    const env = await testEnv();
+    const dir = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '__fixtures__',
+      'playwright',
+    );
+    const results = (browser: string) =>
+      `test-results/home-header-renders-${browser}/header-${browser}-linux`;
+    const zip = zipOf({
+      ...Object.fromEntries(
+        ['w0', 'w1'].map((w) => [
+          `test-results/visual-regression-manifest.playwright.${w}.json`,
+          readFileSync(
+            path.join(dir, `visual-regression-manifest.playwright.${w}.json`),
+            'utf8',
+          ),
+        ]),
+      ),
+      ...Object.fromEntries(
+        ['chromium', 'firefox'].flatMap((b) => [
+          [
+            `tests/home.spec.ts-snapshots/header-${b}-linux.png`,
+            png(`base-${b}`),
+          ],
+          [`${results(b)}-actual.png`, png(`actual-${b}`)],
+          [`${results(b)}-diff.png`, png(`diff-${b}`)],
+        ]),
+      ),
+    });
+    mockArtifact(nock(API));
+    const loaded = await loadRun(octokit, loc, DEFAULT_CONFIG, env, {
+      fetchImpl: fetchZip(zip),
+    });
+    if (loaded.kind !== 'loaded') throw new Error('expected a loaded run');
+    expect(loaded.run.warnings).toEqual([]);
+    expect(loaded.run.needsHuman.map((e) => e.repoPaths.baseline)).toEqual([
+      'tests/home.spec.ts-snapshots/header-chromium-linux.png',
+      'tests/home.spec.ts-snapshots/header-firefox-linux.png',
+    ]);
+    const firefox = must(loaded.run.needsHuman[1]);
+    // `../tests/...` and `./home-header-...` in the manifest, resolved against its place in the zip
+    expect(locateImage(loaded, firefox, 'baseline')?.zipPath).toBe(
+      'tests/home.spec.ts-snapshots/header-firefox-linux.png',
+    );
+    expect(await readActualImage(loaded, firefox)).toEqual(
+      png('actual-firefox'),
+    );
+  });
+
+  it("finds images uploaded from another root than the manifest's", async () => {
+    const env = await testEnv();
+    // the manifest sits in `cypress/screenshots`, the images were uploaded with a `repo/` prefix
+    const zip = zipOf({
+      [MANIFEST_ZIP_PATH]: JSON.stringify(manifest([entry()])),
+      'repo/cypress/e2e/__image_snapshots__/home_#0.actual.png': png('actual'),
+    });
+    mockArtifact(nock(API));
+    const loaded = await loadRun(octokit, loc, DEFAULT_CONFIG, env, {
+      fetchImpl: fetchZip(zip),
+    });
+    if (loaded.kind !== 'loaded') throw new Error('expected a loaded run');
+    expect(
+      locateImage(loaded, must(loaded.run.entries[0]), 'actual')?.zipPath,
+    ).toBe('repo/cypress/e2e/__image_snapshots__/home_#0.actual.png');
   });
 
   it('skips artifacts over the download budget', async () => {

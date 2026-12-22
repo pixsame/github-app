@@ -6,9 +6,7 @@ RUN corepack enable
 WORKDIR /repo
 
 FROM base AS build
-# @pixsame/manifest is vendored as a tarball until the beta is on npm
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY vendor ./vendor
 RUN pnpm install --frozen-lockfile
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
@@ -17,7 +15,6 @@ RUN pnpm build
 # production dependencies only, installed from the same lockfile
 FROM base AS deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY vendor ./vendor
 RUN pnpm install --frozen-lockfile --prod
 
 FROM node:24-alpine AS runtime

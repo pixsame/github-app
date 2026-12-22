@@ -185,15 +185,15 @@ importers:
 
   .:
     dependencies:
-      '@pixsame/manifest':
-        specifier: file:./vendor/pixsame-manifest-0.0.0.tgz
-        version: file:vendor/pixsame-manifest-0.0.0.tgz
       picomatch:
         specifier: 4.0.7
         version: 4.0.7
       probot:
         specifier: 14.3.2
         version: 14.3.2
+      visual-regression-manifest:
+        specifier: 1.0.0-beta.5
+        version: 1.0.0-beta.5
       yauzl:
         specifier: 3.4.0
         version: 3.4.0
@@ -691,11 +691,6 @@ packages:
 
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
-
-  '@pixsame/manifest@file:vendor/pixsame-manifest-0.0.0.tgz':
-    resolution: {integrity: sha512-KuFeOU9jVNMQMefVqpl8l7m8qlX2hVrVxd8KCCbQM0N0EL57p7gzWK3w+W7qvm7Y4JzUDlf/lB3INecw5XXWcw==, tarball: file:vendor/pixsame-manifest-0.0.0.tgz}
-    version: 0.0.0
-    engines: {node: '>=20.9.0'}
 
   '@pnpm/config.env-replace@1.1.0':
     resolution: {integrity: sha512-htyl8TWnKL7K/ESFa1oW2UB5lVDxuF5DpM7tBi6Hu2LNL3mWkIzNLG6N4zoCUP1lCKNxWy/3iu8mS8MvToGd6w==}
@@ -2613,6 +2608,11 @@ packages:
   validate-npm-package-license@3.0.4:
     resolution: {integrity: sha512-DpKm2Ui/xN7/HQKCtpZxoRWBhZ9Z0kqtygG8XCgNQ8ZlDnxuQmWhj566j8fN4Cu3/JmbhsDo7fcAJq4s9h27Ew==}
 
+  visual-regression-manifest@1.0.0-beta.5:
+    resolution: {integrity: sha512-flFitPTLBMroir9bgHxy1BnirY+8uxgnLd/DbSzKRJI/8HBTU466c10bDuOR3zmJZAIFG5Z8YLnCT1BAOKLNtg==}
+    engines: {node: '>=20.9.0'}
+    hasBin: true
+
   vite@8.3.2:
     resolution: {integrity: sha512-SQr1x6W5vVSbROg7vsyXIaxK9b0G7zsT68acdWWRmnBUsgDieLCRG+Rep9WdZgcposvv/GSnr4GUUBqB3vXq6w==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -3175,8 +3175,6 @@ snapshots:
   '@oxc-project/types@0.152.0': {}
 
   '@pinojs/redact@0.4.0': {}
-
-  '@pixsame/manifest@file:vendor/pixsame-manifest-0.0.0.tgz': {}
 
   '@pnpm/config.env-replace@1.1.0': {}
 
@@ -5063,6 +5061,8 @@ snapshots:
     dependencies:
       spdx-correct: 3.2.0
       spdx-expression-parse: 3.0.1
+
+  visual-regression-manifest@1.0.0-beta.5: {}
 
   vite@8.3.2(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1):
     dependencies:
