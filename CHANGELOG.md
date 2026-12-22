@@ -1,3 +1,10 @@
+# [0.2.0](https://github.com/pixsame/github-app/compare/v0.1.7...v0.2.0) (2026-12-22)
+
+
+### Features
+
+* read the open manifest format (visual-regression-manifest 1.0.0-beta.5) ([#13](https://github.com/pixsame/github-app/issues/13)) ([4e42f17](https://github.com/pixsame/github-app/commit/4e42f170c1cc9268979edbaceeea0133bf8edae7))
+
 ## [0.1.7](https://github.com/pixsame/github-app/compare/v0.1.6...v0.1.7) (2026-12-21)
 
 
