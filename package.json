@@ -14,7 +14,7 @@
   "private": true,
   "type": "module",
   "author": "Jakub Freisler <jakub.freisler@frsource.org>",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "node": ">=24"
   },
