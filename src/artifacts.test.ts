@@ -1,6 +1,3 @@
-import { existsSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { MANIFEST_FILE_GLOB } from 'visual-regression-manifest';
 import nock from 'nock';
 import { ProbotOctokit } from 'probot';
@@ -9,6 +6,7 @@ import {
   ArtifactTooLargeError,
   assertSafeDownloadUrl,
   downloadArtifactZip,
+  extractedBytes,
   extractZip,
   findEntryFile,
   findManifestFiles,
@@ -18,15 +16,7 @@ import {
   type FetchLike,
 } from './artifacts.js';
 import { DEFAULT_CONFIG } from './config.js';
-import {
-  API,
-  artifactListing,
-  fetchZip,
-  png,
-  tmpDir,
-  must,
-  zipOf,
-} from './test-utils.js';
+import { API, artifactListing, fetchZip, png, zipOf } from './test-utils.js';
 
 const octokit = new ProbotOctokit({
   auth: { token: 'x' },
@@ -122,7 +112,6 @@ describe('downloadArtifactZip redirects', () => {
       downloadArtifactZip(
         octokit,
         { owner: 'o', repo: 'r', artifactId: 9 },
-        path.join(await tmpDir(), 'a.zip'),
         { maxBytes: 10_000, fetchImpl },
       ),
     ).rejects.toThrow(/not an allowed https URL/);
@@ -138,11 +127,9 @@ describe('downloadArtifactZip redirects', () => {
       seen.push(url);
       return seen.length === 1 ? redirectTo('/second.zip') : fetchZip(zip)(url);
     };
-    const dest = path.join(await tmpDir(), 'a.zip');
     await downloadArtifactZip(
       octokit,
       { owner: 'o', repo: 'r', artifactId: 9 },
-      dest,
       { maxBytes: 10_000, fetchImpl },
     );
     expect(seen).toEqual([
@@ -164,7 +151,6 @@ describe('downloadArtifactZip redirects', () => {
       downloadArtifactZip(
         octokit,
         { owner: 'o', repo: 'r', artifactId: 9 },
-        path.join(await tmpDir(), 'a.zip'),
         { maxBytes: 10_000, fetchImpl },
       ),
     ).rejects.toThrow(/too many times/);
@@ -173,21 +159,17 @@ describe('downloadArtifactZip redirects', () => {
 });
 
 describe('downloadArtifactZip', () => {
-  it('follows the redirect manually and streams to disk', async () => {
+  it('follows the redirect manually and returns the zip as a buffer', async () => {
     nock(API)
       .get('/repos/o/r/actions/artifacts/9/zip')
       .reply(302, '', { location: 'https://blob.example.test/9.zip' });
     const zip = zipOf({ 'a.txt': 'hi' });
-    const dest = path.join(await tmpDir(), 'nested', '9.zip');
-
-    const bytes = await downloadArtifactZip(
+    const downloaded = await downloadArtifactZip(
       octokit,
       { owner: 'o', repo: 'r', artifactId: 9 },
-      dest,
       { maxBytes: 10_000, fetchImpl: fetchZip(zip) },
     );
-    expect(bytes).toBe(zip.length);
-    expect(await readFile(dest)).toEqual(zip);
+    expect(downloaded).toEqual(zip);
   });
 
   it('refuses oversized downloads before and while streaming', async () => {
@@ -196,13 +178,11 @@ describe('downloadArtifactZip', () => {
       .times(2)
       .reply(302, '', { location: 'https://blob.example.test/9.zip' });
     const zip = zipOf({ 'a.txt': 'x'.repeat(500) });
-    const dir = await tmpDir();
 
     await expect(
       downloadArtifactZip(
         octokit,
         { owner: 'o', repo: 'r', artifactId: 9 },
-        path.join(dir, 'a.zip'),
         {
           maxBytes: 10,
           fetchImpl: fetchZip(zip),
@@ -213,7 +193,6 @@ describe('downloadArtifactZip', () => {
       downloadArtifactZip(
         octokit,
         { owner: 'o', repo: 'r', artifactId: 9 },
-        path.join(dir, 'b.zip'),
         {
           maxBytes: 10,
           fetchImpl: fetchZip(zip, { contentLength: false }),
@@ -224,12 +203,10 @@ describe('downloadArtifactZip', () => {
 
   it('fails clearly without a redirect or on a failed download', async () => {
     nock(API).get('/repos/o/r/actions/artifacts/9/zip').reply(200, '');
-    const dir = await tmpDir();
     await expect(
       downloadArtifactZip(
         octokit,
         { owner: 'o', repo: 'r', artifactId: 9 },
-        path.join(dir, 'a.zip'),
         {
           maxBytes: 10,
         },
@@ -243,7 +220,6 @@ describe('downloadArtifactZip', () => {
       downloadArtifactZip(
         octokit,
         { owner: 'o', repo: 'r', artifactId: 9 },
-        path.join(dir, 'a.zip'),
         {
           maxBytes: 10,
           fetchImpl: fetchZip(Buffer.alloc(0), { status: 403 }),
@@ -254,11 +230,8 @@ describe('downloadArtifactZip', () => {
 });
 
 describe('extractZip', () => {
-  it('extracts wanted files only and guards against zip slip', async () => {
-    const dir = await tmpDir();
-    const zipPath = path.join(dir, 'a.zip');
-    await writeFile(
-      zipPath,
+  it('keeps wanted files only, in memory', async () => {
+    const files = await extractZip(
       zipOf({
         'shots/a.png': png('a'),
         'shots/manifest.json': '{}',
@@ -266,38 +239,23 @@ describe('extractZip', () => {
         'big.png': Buffer.alloc(200),
         'dir/': Buffer.alloc(0),
       }),
+      { keep: keepImagesAndManifests, maxFileBytes: 100 },
     );
-    const out = path.join(dir, 'out');
-
-    const files = await extractZip(zipPath, out, {
-      keep: keepImagesAndManifests,
-      maxFileBytes: 100,
-    });
 
     expect([...files.keys()].sort()).toEqual([
       'shots/a.png',
       'shots/manifest.json',
     ]);
-    expect(await readFile(must(files.get('shots/a.png')).path)).toEqual(
-      png('a'),
-    );
-    expect(must(files.get('shots/a.png')).size).toBe(png('a').length);
-    expect(existsSync(path.join(out, 'big.png'))).toBe(false);
+    expect(files.get('shots/a.png')).toEqual(png('a'));
+    expect(extractedBytes(files)).toBe(png('a').length + 2);
   });
 
-  it('rejects a zip with escaping entry names instead of writing outside the target', async () => {
-    const dir = await tmpDir();
-    const zipPath = path.join(dir, 'evil.zip');
-    await writeFile(zipPath, zipOf({ '../escape.png': png('evil') }));
-    const out = path.join(dir, 'out');
-
-    await expect(
-      extractZip(zipPath, out, {
-        keep: keepImagesAndManifests,
-        maxFileBytes: 100,
-      }),
-    ).rejects.toThrow(/invalid relative path|absolute path/);
-    expect(existsSync(path.join(dir, 'escape.png'))).toBe(false);
+  it('treats files named like the old cache index as plain entries', async () => {
+    const files = await extractZip(
+      zipOf({ '.index.json': '{}', 'index-v2.json': '{}' }),
+      { keep: keepImagesAndManifests, maxFileBytes: 100 },
+    );
+    expect([...files.keys()].sort()).toEqual(['.index.json', 'index-v2.json']);
   });
 });
 
@@ -394,7 +352,6 @@ describe('assertSafeDownloadUrl', () => {
       downloadArtifactZip(
         octokit,
         { owner: 'o', repo: 'r', artifactId: 9 },
-        path.join(await tmpDir(), 'a.zip'),
         {
           maxBytes: 100,
           fetchImpl: () => {
@@ -409,52 +366,33 @@ describe('assertSafeDownloadUrl', () => {
 });
 
 describe('extractZip zip bomb limits', () => {
-  const zipAt = async (files: Record<string, Buffer | string>) => {
-    const dir = await tmpDir();
-    const zipPath = path.join(dir, 'a.zip');
-    await writeFile(zipPath, zipOf(files));
-    return { zipPath, out: path.join(dir, 'out') };
-  };
-
   it('refuses archives with too many entries', async () => {
-    const { zipPath, out } = await zipAt({
-      'a.png': png('a'),
-      'b.png': png('b'),
-      'c.png': png('c'),
-    });
     await expect(
-      extractZip(zipPath, out, {
-        keep: keepImagesAndManifests,
-        maxFileBytes: 1000,
-        maxEntries: 2,
-      }),
+      extractZip(
+        zipOf({ 'a.png': png('a'), 'b.png': png('b'), 'c.png': png('c') }),
+        { keep: keepImagesAndManifests, maxFileBytes: 1000, maxEntries: 2 },
+      ),
     ).rejects.toBeInstanceOf(ArtifactTooLargeError);
   });
 
   it('refuses archives whose kept files add up to too much', async () => {
-    const { zipPath, out } = await zipAt({
-      'a.png': Buffer.alloc(600),
-      'b.png': Buffer.alloc(600),
-    });
     await expect(
-      extractZip(zipPath, out, {
-        keep: keepImagesAndManifests,
-        maxFileBytes: 1000,
-        maxTotalBytes: 1000,
-      }),
+      extractZip(
+        zipOf({ 'a.png': Buffer.alloc(600), 'b.png': Buffer.alloc(600) }),
+        {
+          keep: keepImagesAndManifests,
+          maxFileBytes: 1000,
+          maxTotalBytes: 1000,
+        },
+      ),
     ).rejects.toBeInstanceOf(ArtifactTooLargeError);
   });
 
   it('does not count skipped files against the total', async () => {
-    const { zipPath, out } = await zipAt({
-      'a.png': Buffer.alloc(600),
-      'notes.txt': Buffer.alloc(5000),
-    });
-    const files = await extractZip(zipPath, out, {
-      keep: keepImagesAndManifests,
-      maxFileBytes: 1000,
-      maxTotalBytes: 1000,
-    });
+    const files = await extractZip(
+      zipOf({ 'a.png': Buffer.alloc(600), 'notes.txt': Buffer.alloc(5000) }),
+      { keep: keepImagesAndManifests, maxFileBytes: 1000, maxTotalBytes: 1000 },
+    );
     expect([...files.keys()]).toEqual(['a.png']);
   });
 
@@ -463,20 +401,12 @@ describe('extractZip zip bomb limits', () => {
     '/abs.png',
     'a/../../evil.png',
     'a\\..\\..\\evil.png',
-  ])(
-    'rejects the archive for the unsafe entry name %s and writes nothing outside',
-    async (name) => {
-      const { zipPath, out } = await zipAt({
-        [name]: png('e'),
-        'ok.png': png('ok'),
-      });
-      await expect(
-        extractZip(zipPath, out, {
-          keep: keepImagesAndManifests,
-          maxFileBytes: 1000,
-        }),
-      ).rejects.toThrow(/invalid relative path|absolute path/);
-      expect(existsSync(path.join(out, '..', 'evil.png'))).toBe(false);
-    },
-  );
+  ])('rejects the archive for the unsafe entry name %s', async (name) => {
+    await expect(
+      extractZip(zipOf({ [name]: png('e'), 'ok.png': png('ok') }), {
+        keep: keepImagesAndManifests,
+        maxFileBytes: 1000,
+      }),
+    ).rejects.toThrow(/invalid relative path|absolute path/);
+  });
 });

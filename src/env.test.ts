@@ -36,10 +36,13 @@ describe('readEnv', () => {
       publicUrl: 'http://localhost:3100',
       port: 3100,
       host: '0.0.0.0',
-      cacheTtlHours: 336,
+      cacheTtlHours: 24,
+      cacheMaxBytes: 256 * 1024 ** 2,
+      maxArtifactBytes: 64 * 1024 ** 2,
+      maxFileBytes: 16 * 1024 ** 2,
       imageUrlTtlHours: 336,
     });
-    expect(env.cacheDir).toContain('pixsame-github-app');
+    expect(env).not.toHaveProperty('cacheDir');
   });
 
   it('reads and normalises the given values', () => {
@@ -59,24 +62,28 @@ describe('readEnv', () => {
       imageUrlSecret: 'i',
       publicUrl: 'https://vr.example.test',
       port: 4000,
-      cacheTtlHours: 336,
+      cacheTtlHours: 24,
       maxFileBytes: 10,
       logLevel: 'debug',
     });
   });
 });
 
-describe('readEnv cache TTL', () => {
-  it('never lets the cache TTL fall below the image link TTL', () => {
+describe('readEnv memory cache', () => {
+  it('lets the cache TTL be shorter than the image link TTL', () => {
     expect(
-      readEnv({ CACHE_TTL_HOURS: '24', IMAGE_URL_TTL_HOURS: '48' }),
-    ).toMatchObject({ cacheTtlHours: 48, imageUrlTtlHours: 48 });
+      readEnv({ CACHE_TTL_HOURS: '6', IMAGE_URL_TTL_HOURS: '336' }),
+    ).toMatchObject({ cacheTtlHours: 6, imageUrlTtlHours: 336 });
   });
 
-  it('keeps a longer cache TTL', () => {
-    expect(
-      readEnv({ CACHE_TTL_HOURS: '1000', IMAGE_URL_TTL_HOURS: '48' }),
-    ).toMatchObject({ cacheTtlHours: 1000 });
+  it('ignores CACHE_DIR and treats 0 as a cache that keeps nothing', () => {
+    const env = readEnv({
+      CACHE_DIR: '/data/cache',
+      CACHE_TTL_HOURS: '0',
+      CACHE_MAX_BYTES: '-5',
+    });
+    expect(env).not.toHaveProperty('cacheDir');
+    expect(env).toMatchObject({ cacheTtlHours: 0, cacheMaxBytes: 0 });
   });
 });
 

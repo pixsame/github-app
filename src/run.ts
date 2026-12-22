@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ProbotOctokit } from 'probot';
+import { createArtifactCache, type ArtifactCache } from './artifact-cache.js';
 import {
+  ArtifactTooLargeError,
   downloadArtifactZip,
   extractZip,
   findEntryFile,
@@ -16,7 +16,6 @@ import {
 import type { Config } from './config.js';
 import type { Env } from './env.js';
 import {
-  cacheDirFor,
   createBusyError,
   imageUrl,
   signImageToken,
@@ -45,7 +44,6 @@ export type RunLocator = {
 
 type CachedArtifact = {
   artifact: ArtifactRef;
-  dir: string;
   files: ExtractedFiles;
 };
 
@@ -70,111 +68,26 @@ export type LoadRunDeps = {
 };
 
 /**
- * Layout of one cached artifact (`dir`): `index-v2.json` (written by this
- * module only, after a complete extraction) next to `content/` (the extracted
- * files). A zip entry can only ever land inside `content/`, so it cannot
- * reach the index.
+ * Downloads an artifact into memory and keeps the wanted entries (PNGs and
+ * JSON). The zip buffer is dropped as soon as the entries are copied out.
  */
-const INDEX_FILE = 'index-v2.json';
-const CONTENT_DIR = 'content';
-
-type FileIndex = Record<string, { size: number; path: string }>;
-
-const isInside = (dir: string, target: string): boolean => {
-  const rel = path.relative(dir, target);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-};
-
-const relativeFiles = (dir: string, files: ExtractedFiles): FileIndex =>
-  Object.fromEntries(
-    [...files].map(([zipPath, f]) => [
-      zipPath,
-      { size: f.size, path: path.relative(dir, f.path) },
-    ]),
-  );
-
-/**
- * Turns an index into absolute paths. Returns `null` (a cache miss) when the
- * index is malformed or any path leaves `contentDir`.
- */
-const absoluteFiles = (
-  contentDir: string,
-  index: unknown,
-): ExtractedFiles | null => {
-  if (typeof index !== 'object' || index === null || Array.isArray(index)) {
-    return null;
-  }
-  const files: ExtractedFiles = new Map();
-  for (const [zipPath, f] of Object.entries(index)) {
-    const value = f as { size?: unknown; path?: unknown } | null;
-    if (
-      typeof value !== 'object' ||
-      value === null ||
-      typeof value.size !== 'number' ||
-      typeof value.path !== 'string' ||
-      value.path.includes('\0')
-    ) {
-      return null;
-    }
-    const abs = path.resolve(contentDir, value.path);
-    if (!isInside(contentDir, abs)) return null;
-    files.set(zipPath, { size: value.size, path: abs });
-  }
-  return files;
-};
-
-const readCached = async (dir: string): Promise<ExtractedFiles | null> => {
-  try {
-    const index: unknown = JSON.parse(
-      await readFile(path.join(dir, INDEX_FILE), 'utf8'),
-    );
-    return absoluteFiles(path.join(dir, CONTENT_DIR), index);
-  } catch {
-    return null;
-  }
-};
-
 const downloadAndExtract = async (
   octokit: ProbotOctokit,
   loc: Pick<RunLocator, 'owner' | 'repo'>,
   artifactId: number,
-  dir: string,
   env: Env,
   deps: LoadRunDeps,
 ): Promise<ExtractedFiles> => {
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
-  const id = randomUUID();
-  const zipPath = `${dir}.${id}.zip`;
-  const staging = path.join(dir, `staging-${id}`);
-  const contentDir = path.join(dir, CONTENT_DIR);
-  try {
-    await downloadArtifactZip(
-      octokit,
-      { owner: loc.owner, repo: loc.repo, artifactId },
-      zipPath,
-      { maxBytes: env.maxArtifactBytes, fetchImpl: deps.fetchImpl },
-    );
-    const extracted = await extractZip(zipPath, staging, {
-      keep: keepImagesAndManifests,
-      maxFileBytes: env.maxFileBytes,
-    });
-    const index = relativeFiles(staging, extracted);
-    // a reader never sees a half-extracted `content/`: it appears by rename
-    await mkdir(staging, { recursive: true });
-    await rename(staging, contentDir);
-    const files = absoluteFiles(contentDir, index);
-    if (!files) throw new Error('Extracted file escaped the cache directory');
-    const indexTmp = path.join(dir, `${INDEX_FILE}.${id}.tmp`);
-    await writeFile(indexTmp, JSON.stringify(index));
-    await rename(indexTmp, path.join(dir, INDEX_FILE));
-    return files;
-  } catch (error) {
-    await rm(dir, { recursive: true, force: true });
-    throw error;
-  } finally {
-    await rm(zipPath, { force: true });
-  }
+  const zip = await downloadArtifactZip(
+    octokit,
+    { owner: loc.owner, repo: loc.repo, artifactId },
+    { maxBytes: env.maxArtifactBytes, fetchImpl: deps.fetchImpl },
+  );
+  return extractZip(zip, {
+    keep: keepImagesAndManifests,
+    maxFileBytes: env.maxFileBytes,
+    maxTotalBytes: env.maxArtifactBytes,
+  });
 };
 
 type Gate = { acquire: (rejectWhenBusy: boolean) => Promise<() => void> };
@@ -203,24 +116,51 @@ const createGate = (limit: number, maxQueue: number): Gate => {
   };
 };
 
-/** One gate per env, so the cap holds across all callers of the running app. */
-const gates = new WeakMap<Env, Gate>();
-
-const gateFor = (env: Env): Gate => {
-  let gate = gates.get(env);
-  if (!gate) {
-    gate = createGate(env.maxConcurrentDownloads, env.maxDownloadQueue);
-    gates.set(env, gate);
-  }
-  return gate;
+type RunState = {
+  gate: Gate;
+  cache: ArtifactCache;
+  inFlight: Map<string, Promise<ExtractedFiles>>;
 };
 
-const inFlight = new Map<string, Promise<ExtractedFiles>>();
+/** One state per env, so the caps and the cache hold across all callers of the running app. */
+const states = new WeakMap<Env, RunState>();
+
+const stateFor = (env: Env): RunState => {
+  let state = states.get(env);
+  if (!state) {
+    state = {
+      gate: createGate(env.maxConcurrentDownloads, env.maxDownloadQueue),
+      cache: createArtifactCache({
+        maxBytes: env.cacheMaxBytes,
+        ttlMs: env.cacheTtlHours * 3600_000,
+      }),
+      inFlight: new Map(),
+    };
+    states.set(env, state);
+  }
+  return state;
+};
+
+/** The cache key; a JSON array keeps owner and repo names from running into each other. */
+const artifactKey = (
+  loc: Pick<RunLocator, 'installationId' | 'owner' | 'repo' | 'runId'>,
+  artifactId: number,
+): string =>
+  JSON.stringify([
+    loc.installationId,
+    loc.owner,
+    loc.repo,
+    loc.runId,
+    artifactId,
+  ]);
 
 /**
- * Makes an artifact's PNGs and manifests available on disk, downloading and
- * extracting it once; later calls (image requests, approvals) hit the cache,
- * and concurrent calls for the same artifact share one download.
+ * Makes an artifact's PNGs and manifests available in memory, downloading and
+ * extracting it once; later calls (image requests, approvals) hit the memory
+ * cache while the entry lives, and concurrent calls for the same artifact
+ * share one download. A miss (never cached, evicted, expired, or the process
+ * restarted) downloads again from GitHub, through the same concurrency cap and
+ * queue, so the cache is an accelerator only and correctness never depends on it.
  */
 export const ensureArtifact = async (
   octokit: ProbotOctokit,
@@ -229,36 +169,36 @@ export const ensureArtifact = async (
   env: Env,
   deps: LoadRunDeps = {},
 ): Promise<ExtractedFiles> => {
-  const dir = cacheDirFor(env.cacheDir, {
-    i: loc.installationId,
-    o: loc.owner,
-    r: loc.repo,
-    run: loc.runId,
-    a: artifact.id,
-  });
-  const pending = inFlight.get(dir);
+  const { gate, cache, inFlight } = stateFor(env);
+  const key = artifactKey(loc, artifact.id);
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const pending = inFlight.get(key);
   if (pending) return pending;
   const work = (async () => {
-    const cached = await readCached(dir);
-    if (cached) return cached;
     // only cache misses take a slot: hits stay cheap whatever the downloads do
-    const release = await gateFor(env).acquire(deps.rejectWhenBusy === true);
+    const release = await gate.acquire(deps.rejectWhenBusy === true);
     try {
-      return await downloadAndExtract(
+      const files = await downloadAndExtract(
         octokit,
         loc,
         artifact.id,
-        dir,
         env,
         deps,
       );
+      cache.set(key, files);
+      return files;
     } finally {
       release();
     }
-  })().finally(() => inFlight.delete(dir));
-  inFlight.set(dir, work);
+  })().finally(() => inFlight.delete(key));
+  inFlight.set(key, work);
   return work;
 };
+
+/** The cache of a running app, for tests and monitoring. */
+export const artifactCacheFor = (env: Env): ArtifactCache =>
+  stateFor(env).cache;
 
 /**
  * A manifest of the pre-standard format (`version: 1`, no `reportFormat`),
@@ -315,21 +255,24 @@ export const loadRun = async (
   for (const artifact of live) {
     if (artifact.sizeInBytes > budget) {
       warnings.push(
-        `Artifact \`${artifact.name}\` (${artifact.sizeInBytes} bytes) was skipped: over the download budget.`,
+        `Artifact \`${artifact.name}\` (${artifact.sizeInBytes} bytes) was skipped: over the in-memory limit for one run (${env.maxArtifactBytes} bytes, \`MAX_ARTIFACT_BYTES\`).`,
       );
       continue;
     }
     budget -= artifact.sizeInBytes;
-    const files = await ensureArtifact(octokit, loc, artifact, env, deps);
+    let files: ExtractedFiles;
+    try {
+      files = await ensureArtifact(octokit, loc, artifact, env, deps);
+    } catch (error) {
+      // the announced size lied or the kept files are too many: nothing was kept, say so
+      if (!(error instanceof ArtifactTooLargeError)) throw error;
+      warnings.push(
+        `Artifact \`${artifact.name}\` was skipped: it is larger than the in-memory limit (${error.message}).`,
+      );
+      continue;
+    }
     artifacts.push({
       artifact,
-      dir: cacheDirFor(env.cacheDir, {
-        i: loc.installationId,
-        o: loc.owner,
-        r: loc.repo,
-        run: loc.runId,
-        a: artifact.id,
-      }),
       files,
     });
   }
@@ -343,7 +286,7 @@ export const loadRun = async (
       const file = cached.files.get(zipPath);
       if (!file) continue;
       const where = { artifactName: cached.artifact.name, zipPath };
-      const text = await readFile(file.path, 'utf8').catch(() => '');
+      const text = file.toString('utf8');
       try {
         sources.push({
           artifactId: cached.artifact.id,
@@ -399,7 +342,7 @@ export const locateImage = (
   loaded: LoadedRun,
   entry: MergedEntry,
   kind: ImageKind,
-): { artifactId: number; zipPath: string; file: string } | null => {
+): { artifactId: number; zipPath: string; data: Buffer } | null => {
   const imagePath = entry.entry.images[kind].path;
   if (!imagePath) return null;
   const ordered = [
@@ -423,7 +366,7 @@ export const locateImage = (
           : null;
     const file = zipPath ? cached.files.get(zipPath) : undefined;
     if (zipPath && file) {
-      return { artifactId: cached.artifact.id, zipPath, file: file.path };
+      return { artifactId: cached.artifact.id, zipPath, data: file };
     }
   }
   return null;
@@ -434,7 +377,7 @@ export const readActualImage = async (
   entry: MergedEntry,
 ): Promise<Buffer | null> => {
   const located = locateImage(loaded, entry, 'actual');
-  return located ? readFile(located.file) : null;
+  return located ? located.data : null;
 };
 
 /** Builds the `images(entry)` function the report needs. */
@@ -471,15 +414,16 @@ export const imageUrlsFor =
   };
 
 /**
- * Resolves an image link to a file: from the cache, re-downloading the
- * artifact when the cache was swept, `expired` once GitHub dropped it.
+ * Resolves an image link to its bytes: from the memory cache, re-downloading
+ * the artifact on a miss (evicted, past the TTL, or after a restart),
+ * `expired` once GitHub dropped it.
  */
 export const resolveImage = async (
   octokit: ProbotOctokit,
   ref: ImageRef,
   env: Env,
   deps: LoadRunDeps = {},
-): Promise<{ file: string } | { expired: true } | null> => {
+): Promise<{ data: Buffer } | { expired: true } | null> => {
   const loc = {
     installationId: ref.i,
     owner: ref.o,
@@ -487,8 +431,8 @@ export const resolveImage = async (
     runId: ref.run,
   };
   const fromFiles = (files: ExtractedFiles) => {
-    const file = files.get(ref.p);
-    return file ? { file: file.path } : null;
+    const data = files.get(ref.p);
+    return data ? { data } : null;
   };
   try {
     return fromFiles(
@@ -501,6 +445,8 @@ export const resolveImage = async (
     const status = (error as { status?: number }).status;
     // 410 Gone: expired artifact; 404: deleted
     if (status === 410 || status === 404) return { expired: true };
+    // too big to hold in memory: it was never kept, so the image is not there
+    if (error instanceof ArtifactTooLargeError) return null;
     throw error;
   }
 };

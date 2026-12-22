@@ -46,7 +46,6 @@ export const testEnv = async (
     WEBHOOK_SECRET: 'test',
     IMAGE_URL_SECRET: 'image-secret',
     PUBLIC_URL: 'https://vr.example.test',
-    CACHE_DIR: await tmpDir(),
     ...overrides,
   });
 

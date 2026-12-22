@@ -1,7 +1,6 @@
 import { Probot, Server } from 'probot';
 import { assertSafeEnv } from './env-guard.js';
 import { readEnv } from './env.js';
-import { sweepCache } from './images.js';
 import { createApp } from './index.js';
 
 assertSafeEnv();
@@ -23,19 +22,7 @@ const server = new Server({
 await server.load(createApp({ env }));
 await server.start();
 
-const sweep = () =>
-  sweepCache(env.cacheDir, {
-    ttlMs: env.cacheTtlHours * 3600_000,
-    maxBytes: env.cacheMaxBytes,
-  }).catch((error: unknown) => {
-    // eslint-disable-next-line no-console
-    console.error('cache sweep failed', error);
-  });
-void sweep();
-const timer = setInterval(sweep, 3600_000);
-
 const shutdown = () => {
-  clearInterval(timer);
   void server.stop().finally(() => process.exit(0));
 };
 process.on('SIGTERM', shutdown);
