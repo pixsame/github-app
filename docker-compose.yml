@@ -16,9 +16,10 @@ services:
       WEBHOOK_SECRET: ${WEBHOOK_SECRET}
       IMAGE_URL_SECRET: ${IMAGE_URL_SECRET}
       PUBLIC_URL: https://${APP_HOST}
-      CACHE_DIR: /data/cache
       CACHE_TTL_HOURS: ${CACHE_TTL_HOURS}
       CACHE_MAX_BYTES: ${CACHE_MAX_BYTES}
+      MAX_ARTIFACT_BYTES: ${MAX_ARTIFACT_BYTES:-}
+      MAX_FILE_BYTES: ${MAX_FILE_BYTES:-}
       IMAGE_URL_TTL_HOURS: ${IMAGE_URL_TTL_HOURS}
       IMAGE_RATE_LIMIT_PER_MINUTE: ${IMAGE_RATE_LIMIT_PER_MINUTE:-}
       IMAGE_RATE_LIMIT_BURST: ${IMAGE_RATE_LIMIT_BURST:-}
@@ -27,9 +28,3 @@ services:
       MAX_DOWNLOAD_QUEUE: ${MAX_DOWNLOAD_QUEUE:-}
       LOG_FORMAT: json
       LOG_LEVEL: ${LOG_LEVEL}
-    volumes:
-      - cache:/data
-
-volumes:
-  cache:
-    name: pixsame-github-app-${ENV_SUFFIX:-local}-cache

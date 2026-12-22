@@ -78,7 +78,15 @@ How the manifest maps onto what the app does:
 
 ### Privacy
 
-Thumbnails are served by the app from the downloaded artifact through unguessable, expiring links (`/img/<signed token>`). GitHub fetches them through its image proxy, so the app never sees who views the PR. Anyone holding a link can open the image until it expires. If your screenshots contain sensitive data, set `images: false` for a text-only report, or run your own instance.
+What the app keeps, and where:
+
+- **Artifact content (screenshots, manifests, the zip) is held in memory only.** The app never writes it to disk: the zip is downloaded into a size-capped buffer, the PNG and JSON entries are copied out of it, and the zip is dropped. Entry names are only used as lookup keys, never as file paths.
+- The in-memory cache keeps an artifact for `CACHE_TTL_HOURS` (default 24 hours, counted from the download) and at most `CACHE_MAX_BYTES` in total (default 256 MiB; the least recently used artifact goes first). There is no disk cache and no database.
+- **A restart empties it.** Nothing is lost that matters: the app does not need the cache for correctness. An image link posted earlier still works, because the link says which artifact it belongs to and the app downloads that artifact from GitHub again on demand (the same happens after an eviction or once the 24 hours are over, and for an approval, which reads the `.actual.png` bytes from the artifact). That depends on GitHub still holding the artifact (its retention is set in your repository, 90 days by default); after that the link answers `410` with a placeholder image. A re-download goes through the same limits as any download (`MAX_CONCURRENT_DOWNLOADS`, `MAX_DOWNLOAD_QUEUE`, `IMAGE_RATE_LIMIT_*`), so a burst of requests cannot turn into a burst of downloads: requests for one artifact share a single download.
+- Thumbnails are served by the app through expiring links (`/img/<signed token>`, valid for `IMAGE_URL_TTL_HOURS`, default 14 days). The links are **signed, not encrypted**: the token carries the installation id, owner, repository, run id, artifact id and the file path in the artifact, readable by anyone who has the link (base64, not secret). The signature only stops anyone from changing them. Anyone holding a link can open that image until it expires.
+- GitHub fetches the images through its own image proxy (camo) when it renders a comment, and that proxy may cache an image for its own purposes. The app cannot delete that copy, and a link expiring does not remove it. The app never sees who views the pull request.
+
+If your screenshots contain sensitive data, set `images: false` for a text-only report, or run your own instance.
 
 ## Running your own instance
 
@@ -91,19 +99,24 @@ Thumbnails are served by the app from the downloaded artifact through unguessabl
 | `IMAGE_URL_SECRET`            | signs image links, e.g. `openssl rand -hex 32`                                                                                                                                              |
 | `PUBLIC_URL`                  | public origin of this server, used in image links                                                                                                                                           |
 | `PORT`, `HOST`                | listen address, default `3100` / `0.0.0.0`                                                                                                                                                  |
-| `CACHE_DIR`                   | where extracted artifacts live; put it on a volume                                                                                                                                          |
-| `CACHE_TTL_HOURS`             | how long extracted artifacts are kept, default 168, raised to `IMAGE_URL_TTL_HOURS` if lower (so 336 by default)                                                                            |
-| `CACHE_MAX_BYTES`             | cache size cap, default 5 GiB (oldest artifacts go first)                                                                                                                                   |
+| `CACHE_TTL_HOURS`             | how long an artifact stays in the in-memory cache, default 24; it may be shorter than `IMAGE_URL_TTL_HOURS` (a link outliving the entry re-downloads the artifact), `0` keeps nothing       |
+| `CACHE_MAX_BYTES`             | memory the cache may hold, default 256 MiB (268435456; least recently used artifacts go first), `0` keeps nothing                                                                           |
 | `IMAGE_URL_TTL_HOURS`         | upper bound for image link lifetime, default 336                                                                                                                                            |
-| `MAX_ARTIFACT_BYTES`          | per-run download budget, default 2 GiB                                                                                                                                                      |
-| `MAX_FILE_BYTES`              | largest file extracted from an artifact, default 50 MiB                                                                                                                                     |
+| `MAX_ARTIFACT_BYTES`          | largest artifact downloaded into memory, and the budget for all artifacts of one run, default 64 MiB; a bigger one is skipped with a note in the report                                     |
+| `MAX_FILE_BYTES`              | largest file kept from an artifact, default 16 MiB; a bigger one is dropped                                                                                                                 |
 | `IMAGE_RATE_LIMIT_PER_MINUTE` | image requests per client and minute, default 120, `0` disables; over it: `429` with `Retry-After`                                                                                          |
 | `IMAGE_RATE_LIMIT_BURST`      | image requests a client may make at once, default 30                                                                                                                                        |
 | `TRUST_PROXY_HEADER`          | header holding the client address behind a proxy, e.g. `x-forwarded-for` or `cf-connecting-ip` (last hop is used); empty (default): the socket address, forwarded headers are never trusted |
-| `MAX_CONCURRENT_DOWNLOADS`    | artifact downloads and extractions at the same time, default 2; others wait (cache hits are not affected)                                                                                   |
+| `MAX_CONCURRENT_DOWNLOADS`    | artifact downloads and extractions at the same time, default 2; others wait (cache hits are not affected). Each one holds up to twice `MAX_ARTIFACT_BYTES` in memory while it runs          |
 | `MAX_DOWNLOAD_QUEUE`          | image requests allowed to wait for a download slot, default 50; beyond it: `503` with `Retry-After`                                                                                         |
 | `WEBHOOK_PROXY_URL`           | a [smee.io](https://smee.io) channel for local development                                                                                                                                  |
 | `LOG_LEVEL`, `LOG_FORMAT`     | Probot logging, `info` / `json` in production                                                                                                                                               |
+
+#### Memory
+
+All artifact content lives in the process memory, so size the container for it. The cache holds at most `CACHE_MAX_BYTES` (256 MiB). On top of that each running download holds the zip plus the extracted files, up to 2 x `MAX_ARTIFACT_BYTES` (128 MiB) per download, times `MAX_CONCURRENT_DOWNLOADS` (2), and an artifact being used by a report or an approval stays referenced until that request ends. With the defaults, plan for roughly 768 MiB for the container at most (Node itself takes about 100 MiB); smaller instances should lower `CACHE_MAX_BYTES` and `MAX_ARTIFACT_BYTES`. To enforce it, set a limit in your compose file (`mem_limit: 768m` under the `app` service, or `docker run --memory 768m`). An artifact over `MAX_ARTIFACT_BYTES` is refused as soon as its announced size or the received bytes pass the cap, the report says it was skipped, and nothing of it is kept.
+
+Upgrading from a version that kept a disk cache: `CACHE_DIR` is gone and the `/data` volume is no longer mounted. Delete the old named volume (for the maintainer's deployment `pixsame-github-app-prod-cache`) once the new container runs: `docker volume rm pixsame-github-app-prod-cache`.
 
 ### Register the app
 
@@ -136,13 +149,14 @@ docker compose build && docker compose up
 
 ### Why a server at all?
 
-GitHub has no API for apps to upload images, `data:` URIs are stripped from markdown, and check-run images need a URL. Committing images somewhere would pollute repositories and still need auth for private ones. Serving them from the artifact cache behind signed links keeps everything inside the installation's own data, and swapping the disk cache for S3/R2 pre-signed URLs later is a one-module change.
+GitHub has no API for apps to upload images, `data:` URIs are stripped from markdown, and check-run images need a URL. Committing images somewhere would pollute repositories and still need auth for private ones. The app serves them behind signed, expiring links from a small in-memory cache of the run's artifact, so nothing is stored at rest; when the cache has dropped an artifact (it is short-lived and a restart clears it), the app fetches it from GitHub again. Swapping the memory cache for S3/R2 pre-signed URLs later would be a one-module change.
 
 ## How it works
 
-1. `workflow_run.completed` (for `pull_request`, `pull_request_target` and `push` runs): resolve the PR, read the config, list artifacts matching `artifacts`, stream each zip to disk (size-capped, zip-slip guarded), keep the PNGs and JSON files, parse every file matching `manifestGlob` (`parseManifestJson` from the manifest package validates it against the schema), merge the entries with the package's `mergeManifests` (several machines, e2e + component; a later run attempt wins), then upsert the summary check, the per-image checks and the comment. Check runs are found by `external_id` (`<runId>.<attempt>[.<key>]`), so a redelivered webhook updates rather than duplicates.
-2. `check_run.requested_action`: permission check, then `approve()`: read the branch head (it must still be the report's commit), create one blob per approved image, one tree, one commit, and update the ref without force. Files whose baseline already has the same bytes are skipped, so a second click is a no-op. A non-fast-forward is retried once.
-3. `issue_comment.created`: parse the command, find the report comment by its hidden marker to learn the run id and commit, then the same approval path.
+1. `workflow_run.completed` (for `pull_request`, `pull_request_target` and `push` runs): resolve the PR, read the config, list artifacts matching `artifacts`, download each zip into a size-capped memory buffer (nothing is written to disk), keep the PNGs and JSON files in the in-memory cache, parse every file matching `manifestGlob` (`parseManifestJson` from the manifest package validates it against the schema), merge the entries with the package's `mergeManifests` (several machines, e2e + component; a later run attempt wins), then upsert the summary check, the per-image checks and the comment. Check runs are found by `external_id` (`<runId>.<attempt>[.<key>]`), so a redelivered webhook updates rather than duplicates.
+2. `GET /img/<token>`: verify the signature and expiry, rate limit per client, then answer from the memory cache or, on a miss, download that artifact again (one shared download per artifact, capped concurrency and queue).
+3. `check_run.requested_action`: permission check, then `approve()`: read the branch head (it must still be the report's commit), create one blob per approved image, one tree, one commit, and update the ref without force. Files whose baseline already has the same bytes are skipped, so a second click is a no-op. A non-fast-forward is retried once.
+4. `issue_comment.created`: parse the command, find the report comment by its hidden marker to learn the run id and commit, then the same approval path.
 
 ## License
 
