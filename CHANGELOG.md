@@ -1,3 +1,10 @@
+## [0.2.2](https://github.com/pixsame/github-app/compare/v0.2.1...v0.2.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* keep the artifact cache on disk, capped at 1 GiB, and shorten retention ([#15](https://github.com/pixsame/github-app/issues/15)) ([024e678](https://github.com/pixsame/github-app/commit/024e6788a93e287b675d0f25adef767b351102e4))
+
 ## [0.2.1](https://github.com/pixsame/github-app/compare/v0.2.0...v0.2.1) (2026-12-23)
 
 
