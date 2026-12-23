@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
   mkdir,
@@ -200,15 +201,7 @@ const filesBelow = async (root: string): Promise<string[]> =>
     .map((e) => path.join(e.parentPath, e.name));
 
 /** Incompressible bytes, so a zip is about as big as its content. */
-const noise = (length: number, seed: number) => {
-  const out = Buffer.alloc(length);
-  let x = seed;
-  for (let i = 0; i < length; i++) {
-    x = (x * 1103515245 + 12345) & 0x7fffffff;
-    out[i] = x >> 16;
-  }
-  return out;
-};
+const noise = (length: number) => randomBytes(length);
 
 describe('the cache cap', () => {
   const at = (n: number) => ({ ...loc, runId: n });
@@ -220,7 +213,7 @@ describe('the cache cap', () => {
     bytes: number,
   ) =>
     ensureArtifact(octokit, at(runId), { id: 3 }, env, {
-      fetchImpl: fetchZip(zipOf({ 'a.png': noise(bytes, runId) })),
+      fetchImpl: fetchZip(zipOf({ 'a.png': noise(bytes) })),
     });
 
   const dirOfRun = (env: { cacheDir: string }, runId: number) =>
@@ -269,6 +262,47 @@ describe('the cache cap', () => {
     expect(existsSync(dirOfRun(env, 1))).toBe(false);
   });
 
+  it('makes room for the announced zip size before the first byte is written', async () => {
+    const env = await testEnv({
+      CACHE_MAX_BYTES: '30000',
+      MAX_ARTIFACT_BYTES: '15000',
+    });
+    const { octokit } = redirectingOctokit();
+    for (const run of [1, 2, 3]) {
+      await fill(env, octokit, run, 9000);
+      const old = new Date(Date.now() - (10 - run) * 60_000);
+      await utimes(dirOfRun(env, run), old, old);
+    }
+    const zip = zipOf({ 'a.png': noise(9000) });
+    let oldestWasThereMidDownload: boolean | undefined;
+    let sent = false;
+    const streaming: FetchLike = async () =>
+      ({
+        ok: true,
+        status: 200,
+        headers: { get: () => String(zip.length) },
+        body: new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(new Uint8Array(zip.subarray(0, 4500)));
+              return;
+            }
+            // the zip is half in: the cache must already have made room for all of it
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            oldestWasThereMidDownload = existsSync(dirOfRun(env, 1));
+            controller.enqueue(new Uint8Array(zip.subarray(4500)));
+            controller.close();
+          },
+        }),
+      }) as unknown as Awaited<ReturnType<FetchLike>>;
+    await ensureArtifact(octokit, at(4), { id: 3 }, env, {
+      fetchImpl: streaming,
+    });
+    expect(oldestWasThereMidDownload).toBe(false);
+    expect(existsSync(dirOfRun(env, 4))).toBe(true);
+  });
+
   it('refuses an artifact that cannot fit beside downloads in progress, and leaves nothing of it', async () => {
     const env = await testEnv({ CACHE_MAX_BYTES: '10000' });
     // another download holds 8000 bytes right now; it cannot be evicted
@@ -302,7 +336,7 @@ describe('the cache cap', () => {
     const { octokit } = redirectingOctokit();
     await expect(
       ensureArtifact(octokit, at(1), { id: 3 }, env, {
-        fetchImpl: fetchZip(zipOf({ 'a.png': noise(9000, 1) }), {
+        fetchImpl: fetchZip(zipOf({ 'a.png': noise(9000) }), {
           contentLength: false,
         }),
       }),
@@ -332,7 +366,7 @@ describe('the cache cap', () => {
   it('leaves no partial files when the download breaks half way', async () => {
     const env = await testEnv();
     const { octokit } = redirectingOctokit();
-    const zip = zipOf({ 'a.png': noise(9000, 1) });
+    const zip = zipOf({ 'a.png': noise(9000) });
     const broken: FetchLike = async () =>
       ({
         ok: true,

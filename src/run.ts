@@ -174,9 +174,22 @@ const downloadAndExtract = async (
       octokit,
       { owner: loc.owner, repo: loc.repo, artifactId },
       zipPath,
-      { maxBytes: env.maxArtifactBytes, fetchImpl: deps.fetchImpl },
+      {
+        maxBytes: env.maxArtifactBytes,
+        fetchImpl: deps.fetchImpl,
+        // make room for the zip before its first byte is written
+        beforeWrite: async (announced) => {
+          if (announced) {
+            await evictToFit(
+              env.cacheDir,
+              env.cacheMaxBytes - announced,
+              protect(),
+            );
+          }
+        },
+      },
     );
-    // the zip is on disk now: make room for it before extracting more
+    // the zip is on disk now: make sure it fits before extracting more
     if (
       (await evictToFit(env.cacheDir, env.cacheMaxBytes, protect())) >
       env.cacheMaxBytes

@@ -133,7 +133,16 @@ export const downloadArtifactZip = async (
     artifactId,
   }: { owner: string; repo: string; artifactId: number },
   destZip: string,
-  { maxBytes, fetchImpl = fetch }: { maxBytes: number; fetchImpl?: FetchLike },
+  {
+    maxBytes,
+    fetchImpl = fetch,
+    beforeWrite,
+  }: {
+    maxBytes: number;
+    fetchImpl?: FetchLike;
+    /** Called once before the first byte is written, with the announced size when the server sent one. */
+    beforeWrite?: (announcedBytes: number | null) => Promise<void>;
+  },
 ): Promise<number> => {
   const response = await octokit.rest.actions.downloadArtifact({
     owner,
@@ -160,6 +169,7 @@ export const downloadArtifactZip = async (
     throw new ArtifactTooLargeError(maxBytes, announced);
   }
 
+  await beforeWrite?.(announced > 0 ? announced : null);
   let bytes = 0;
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
