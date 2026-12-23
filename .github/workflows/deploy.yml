@@ -51,11 +51,11 @@ jobs:
         working-directory: .
     steps:
       - uses: actions/checkout@v7
-      - uses: FRSOURCE/nginx-proxy/.github/actions/setup-ssh@main
+      - uses: FRSOURCE/nginx-proxy/.github/actions/setup-ssh@26a75387506ec1d0f181afcf72e842ad5e8acf1d # main
         with:
           HOST: ${{ secrets.FRSCHOOL_SSH_HOST }}
           PRIVATE_KEY: ${{ secrets.FRSCHOOL_SSH_PRIVATE_KEY }}
-      - uses: FRSOURCE/nginx-proxy/.github/actions/setup-ssh-docker-context@main
+      - uses: FRSOURCE/nginx-proxy/.github/actions/setup-ssh-docker-context@26a75387506ec1d0f181afcf72e842ad5e8acf1d # main
         with:
           HOST: ${{ secrets.FRSCHOOL_SSH_HOST }}
       - uses: docker/login-action@v4
