@@ -65,4 +65,16 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: ${{ env.COMPOSE }} pull
       - run: ${{ env.COMPOSE }} up -d --pull never
+      - name: verify the memory limits were applied
+        # docker-compose.prod.yml: mem_limit and memswap_limit 384m (402653184 bytes), heap 192 MiB
+        run: |
+          set -eu
+          container=pixsame-github-app-prod
+          memory=$(docker inspect --format '{{.HostConfig.Memory}}' "$container")
+          swap=$(docker inspect --format '{{.HostConfig.MemorySwap}}' "$container")
+          node_options=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" | grep '^NODE_OPTIONS=' || true)
+          echo "memory=$memory memory+swap=$swap $node_options"
+          test "$memory" = 402653184
+          test "$swap" = 402653184
+          test "$node_options" = "NODE_OPTIONS=--max-old-space-size=192"
       - run: docker image prune -a --force --filter "until=48h"

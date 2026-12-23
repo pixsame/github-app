@@ -4,9 +4,16 @@ services:
   app:
     container_name: pixsame-github-app-${ENV_SUFFIX}
     restart: always
+    # the host has 1 GB of RAM shared with nginx-proxy and other apps: a hard cap, and no swap
+    # (the container is killed and restarted instead of thrashing the host). 384 MiB leaves room
+    # over the measured ~125 MiB peak RSS; keep deploy.yml's "verify the memory limits" step in sync.
+    mem_limit: 384m
+    memswap_limit: 384m
     networks:
       - nginx-proxy
     environment:
+      # bounds Node's JavaScript heap well below mem_limit
+      NODE_OPTIONS: --max-old-space-size=192
       VIRTUAL_HOST: ${APP_HOST}
       VIRTUAL_PORT: ${PORT}
       VIRTUAL_PATH: /

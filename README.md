@@ -117,17 +117,18 @@ If your screenshots contain sensitive data, set `images: false` for a text-only 
 
 The server never holds an artifact in memory: a zip is streamed to a temporary file in the cache directory (`.tmp/`, renamed away or deleted when done) and its entries are read from that file one at a time, so memory use does not grow with `MAX_ARTIFACT_BYTES`. The cache lives on disk and is capped by `CACHE_MAX_BYTES` (1 GiB by default, downloads in progress included; while an artifact is being extracted the directory can briefly hold up to one artifact more than the cap). A leftover of a crash (partial downloads and extractions) is deleted on startup, and the cache is swept on startup and every hour.
 
-Measured in the container (Node 24 alpine, one 212 MiB download and one 196 MiB download, then 60 artifacts of 32 MiB): the process stayed at about 110 to 125 MiB RSS and about 50 to 65 MiB of anonymous memory, and an idle server takes about 40 MiB. The kernel's page cache does fill a container memory limit when files are written (it is reclaimable and is not an out-of-memory condition), so judge by RSS, not by the container's `memory.current`. Suggested limits for a 1 GB host:
+Measured in the container (Node 24 alpine, one 212 MiB download and one 196 MiB download, then 60 artifacts of 32 MiB): the process stayed at about 110 to 125 MiB RSS and about 50 to 65 MiB of anonymous memory, and an idle server takes about 40 MiB. The kernel's page cache does fill a container memory limit when files are written (it is reclaimable and is not an out-of-memory condition), so judge by RSS, not by the container's `memory.current`. The production overlay `docker-compose.prod.yml` sets these limits for the 1 GB host, and the deploy workflow checks after `up -d` that they are applied:
 
 ```yaml
 services:
   app:
-    mem_limit: 512m
+    mem_limit: 384m
+    memswap_limit: 384m # no swap: the container is restarted instead of thrashing the host
     environment:
-      NODE_OPTIONS: --max-old-space-size=256
+      NODE_OPTIONS: --max-old-space-size=192
 ```
 
-`--max-old-space-size` bounds Node's JavaScript heap only (the same run also completed with 128); the cap on memory is `mem_limit`. Keep `MAX_CONCURRENT_DOWNLOADS` at 1 or 2 and `MAX_DOWNLOAD_QUEUE` low, and keep the volume on the disk with room for `CACHE_MAX_BYTES` plus one artifact.
+`--max-old-space-size` bounds Node's JavaScript heap only (a run with a 128 MiB heap in a 256 MiB container also completed); the cap on memory is `mem_limit`. The 384 MiB is my choice for a shared host, not a measured minimum: change it in `docker-compose.prod.yml` and in the deploy check together. Keep `MAX_CONCURRENT_DOWNLOADS` at 1 or 2 and `MAX_DOWNLOAD_QUEUE` low, and keep the volume on the disk with room for `CACHE_MAX_BYTES` plus one artifact.
 
 ### Register the app
 
