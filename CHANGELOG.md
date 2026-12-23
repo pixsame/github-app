@@ -1,3 +1,10 @@
+## [0.2.1](https://github.com/pixsame/github-app/compare/v0.2.0...v0.2.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** update dependency zod to 4.6.7 ([#17](https://github.com/pixsame/github-app/issues/17)) ([1888084](https://github.com/pixsame/github-app/commit/18880848a39e11511cc13a18f69fca8422fcf5e2))
+
 # [0.2.0](https://github.com/pixsame/github-app/compare/v0.1.7...v0.2.0) (2026-12-22)
 
 
