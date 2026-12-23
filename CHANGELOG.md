@@ -1,3 +1,10 @@
+## [0.2.3](https://github.com/pixsame/github-app/compare/v0.2.2...v0.2.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* key the image rate limit on the client address in production ([#19](https://github.com/pixsame/github-app/issues/19)) ([7c9ea66](https://github.com/pixsame/github-app/commit/7c9ea666fed0c574f6a644bc776f1fff1dc10533))
+
 ## [0.2.2](https://github.com/pixsame/github-app/compare/v0.2.1...v0.2.2) (2026-12-23)
 
 
