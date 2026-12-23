@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import nock from 'nock';
@@ -223,7 +224,7 @@ describe('loadRun', () => {
     ).toBe('repo/cypress/e2e/__image_snapshots__/home_#0.actual.png');
   });
 
-  it('skips artifacts over the in-memory limit', async () => {
+  it('skips artifacts over the download budget', async () => {
     const env = await testEnv({ MAX_ARTIFACT_BYTES: '10' });
     nock(API)
       .get('/repos/o/r/actions/runs/555/artifacts')
@@ -232,7 +233,7 @@ describe('loadRun', () => {
     const result = await loadRun(octokit, loc, DEFAULT_CONFIG, env);
     expect(result).toMatchObject({
       kind: 'no-manifest',
-      warnings: [expect.stringContaining('over the in-memory limit')],
+      warnings: [expect.stringContaining('over the download budget')],
     });
   });
 });
@@ -284,7 +285,7 @@ describe('imageUrlsFor', () => {
 });
 
 describe('resolveImage', () => {
-  it('downloads on a cache miss and reports expired ones', async () => {
+  it('re-downloads a swept artifact and reports expired ones', async () => {
     const env = await testEnv();
     const ref = {
       i: 1,
@@ -301,7 +302,9 @@ describe('resolveImage', () => {
     const resolved = await resolveImage(octokit, ref, env, {
       fetchImpl: fetchZip(failingArtifactZip()),
     });
-    expect(resolved).toEqual({ data: png('baseline') });
+    expect(resolved && 'file' in resolved).toBe(true);
+    if (resolved && 'file' in resolved)
+      expect(await readFile(resolved.file)).toEqual(png('baseline'));
     expect(
       await resolveImage(octokit, { ...ref, p: 'nope.png' }, env),
     ).toBeNull();

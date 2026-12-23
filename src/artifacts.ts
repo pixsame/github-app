@@ -1,3 +1,8 @@
+import { createWriteStream } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import picomatch from 'picomatch';
 import type { ProbotOctokit } from 'probot';
 import * as yauzl from 'yauzl';
@@ -116,10 +121,9 @@ export const fetchFollowingRedirects = async (
 };
 
 /**
- * Downloads an artifact zip into memory. GitHub answers the download endpoint
- * with a redirect to a pre-signed URL; following it manually lets the size cap
- * kick in on the announced length and on the bytes actually received, so at
- * most `maxBytes` are ever buffered. Nothing is written to disk.
+ * Streams an artifact zip to disk. GitHub answers the download endpoint with
+ * a redirect to a pre-signed URL; following it manually keeps the zip out of
+ * memory and lets the size cap kick in before anything is written.
  */
 export const downloadArtifactZip = async (
   octokit: ProbotOctokit,
@@ -128,8 +132,9 @@ export const downloadArtifactZip = async (
     repo,
     artifactId,
   }: { owner: string; repo: string; artifactId: number },
+  destZip: string,
   { maxBytes, fetchImpl = fetch }: { maxBytes: number; fetchImpl?: FetchLike },
-): Promise<Buffer> => {
+): Promise<number> => {
   const response = await octokit.rest.actions.downloadArtifact({
     owner,
     repo,
@@ -152,62 +157,46 @@ export const downloadArtifactZip = async (
   }
   const announced = Number(download.headers.get('content-length'));
   if (Number.isFinite(announced) && announced > maxBytes) {
-    await download.body.cancel().catch(() => undefined);
     throw new ArtifactTooLargeError(maxBytes, announced);
   }
 
-  const chunks: Buffer[] = [];
   let bytes = 0;
-  const reader = download.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new ArtifactTooLargeError(maxBytes);
-    }
-    chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-  }
-  return Buffer.concat(chunks, bytes);
+  const counter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      bytes += chunk.length;
+      if (bytes > maxBytes) callback(new ArtifactTooLargeError(maxBytes));
+      else callback(null, chunk);
+    },
+  });
+  await mkdir(path.dirname(destZip), { recursive: true });
+  await pipeline(
+    Readable.fromWeb(download.body as import('node:stream/web').ReadableStream),
+    counter,
+    createWriteStream(destZip),
+  );
+  return bytes;
 };
 
-/** Caps against zip bombs: number of entries read and kept bytes for one archive. */
+/** Caps against zip bombs: number of entries read and bytes written to disk for one archive. */
 export const DEFAULT_MAX_ENTRIES = 10_000;
-export const DEFAULT_MAX_TOTAL_BYTES = 256 * 1024 ** 2;
+export const DEFAULT_MAX_TOTAL_BYTES = 1024 ** 3;
 
-/**
- * Zip entry path → file content. The names are only ever map keys: they are
- * never joined into a filesystem path, so `..`, absolute or backslash names
- * cannot reach anything.
- */
-export type ExtractedFiles = Map<string, Buffer>;
+export type ExtractedFile = { size: number; path: string };
+/** Zip entry path (POSIX) → extracted file. */
+export type ExtractedFiles = Map<string, ExtractedFile>;
 
-/** Total bytes held by the files of one artifact. */
-export const extractedBytes = (files: ExtractedFiles): number => {
-  let total = 0;
-  for (const content of files.values()) total += content.length;
-  return total;
-};
-
-const readEntry = async (
-  zipfile: yauzl.ZipFile,
-  entry: yauzl.Entry,
-): Promise<Buffer> => {
-  const stream = await zipfile.openReadStreamPromise(entry);
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks);
+const insideDir = (dir: string, target: string) => {
+  const rel = path.relative(dir, target);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
 /**
- * Reads the wanted entries of an in-memory zip, one at a time. Entries that
- * yauzl flags as unsafe (absolute, `..`, backslashes) are skipped, directories
- * and unwanted entries are never decompressed. yauzl checks the real size
- * against the header while inflating, so a lying header errors out.
+ * Extracts the wanted entries of a zip into `destDir`, streaming one file at
+ * a time. Entries with unsafe names (absolute, `..`, backslashes) are skipped.
  */
 export const extractZip = async (
-  zip: Buffer,
+  zipPath: string,
+  destDir: string,
   {
     keep,
     maxFileBytes,
@@ -220,7 +209,7 @@ export const extractZip = async (
     maxTotalBytes?: number;
   },
 ): Promise<ExtractedFiles> => {
-  const zipfile = await yauzl.fromBufferPromise(zip, {
+  const zipfile = await yauzl.openPromise(zipPath, {
     lazyEntries: true,
     autoClose: true,
   });
@@ -233,13 +222,16 @@ export const extractZip = async (
     zipfile.on('entry', (entry: yauzl.Entry) => {
       void (async () => {
         try {
+          // sizes are verified by yauzl while streaming, so a lying header errors out
           if (zipfile.entryCount > maxEntries) {
             throw new ArtifactTooLargeError(maxEntries, zipfile.entryCount);
           }
           const name = entry.fileName;
+          const target = path.join(destDir, ...name.split('/'));
           const wanted =
             !name.endsWith('/') &&
             yauzl.validateFileName(name) === null &&
+            insideDir(destDir, target) &&
             keep(name) &&
             entry.uncompressedSize <= maxFileBytes;
           if (wanted) {
@@ -247,11 +239,13 @@ export const extractZip = async (
             if (total > maxTotalBytes) {
               throw new ArtifactTooLargeError(maxTotalBytes, total);
             }
-            files.set(name, await readEntry(zipfile, entry));
+            await mkdir(path.dirname(target), { recursive: true });
+            const stream = await zipfile.openReadStreamPromise(entry);
+            await pipeline(stream, createWriteStream(target));
+            files.set(name, { size: entry.uncompressedSize, path: target });
           }
           zipfile.readEntry();
         } catch (error) {
-          zipfile.close();
           reject(error);
         }
       })();
@@ -300,6 +294,10 @@ export const findManifestFiles = (
   return [...zipPaths].filter((p) => isMatch(p)).sort();
 };
 
+/** File names the cache keeps for itself; never extracted from a zip, whatever the folder. */
+const RESERVED_NAMES = new Set(['.index.json', 'index-v2.json']);
+
 /** What we keep from an artifact: the PNGs and the JSON manifests. */
 export const keepImagesAndManifests = (zipEntryPath: string) =>
-  /\.(png|json)$/i.test(zipEntryPath);
+  /\.(png|json)$/i.test(zipEntryPath) &&
+  !RESERVED_NAMES.has(zipEntryPath.split('/').pop()?.toLowerCase() ?? '');

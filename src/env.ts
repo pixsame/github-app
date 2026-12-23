@@ -1,3 +1,6 @@
+import os from 'node:os';
+import path from 'node:path';
+
 export type Env = {
   appId?: string;
   privateKey?: string;
@@ -6,14 +9,13 @@ export type Env = {
   imageUrlSecret: string;
   /** Public origin of this server, used to build image links. */
   publicUrl: string;
+  cacheDir: string;
   port: number;
   host: string;
-  /** How long an artifact stays in the in-memory cache; 0 keeps nothing. */
   cacheTtlHours: number;
-  /** Bytes the in-memory cache may hold (least recently used go first); 0 keeps nothing. */
   cacheMaxBytes: number;
   imageUrlTtlHours: number;
-  /** Cap for one artifact download (held in memory) and for all artifacts of one run. */
+  /** Cap for one artifact download and for all downloads of one run. */
   maxArtifactBytes: number;
   /** Cap for a single file inside an artifact. */
   maxFileBytes: number;
@@ -34,6 +36,7 @@ export type Env = {
   deployedCommit?: string;
 };
 
+const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
 
 const num = (value: string | undefined, fallback: number) => {
@@ -62,14 +65,15 @@ export const readEnv = (env: NodeJS.ProcessEnv = process.env): Env => {
       /\/+$/,
       '',
     ),
+    cacheDir: env.CACHE_DIR || path.join(os.tmpdir(), 'pixsame-github-app'),
     port,
     host: env.HOST || '0.0.0.0',
-    // memory only; usually shorter than the link TTL: a link outliving the cache entry re-downloads the artifact
-    cacheTtlHours: Math.max(0, num(env.CACHE_TTL_HOURS, 24)),
-    cacheMaxBytes: Math.max(0, num(env.CACHE_MAX_BYTES, 256 * MiB)),
+    // never shorter than the link TTL: a valid link must not trigger a re-download of a swept artifact
+    cacheTtlHours: Math.max(num(env.CACHE_TTL_HOURS, 24 * 7), imageUrlTtlHours),
+    cacheMaxBytes: num(env.CACHE_MAX_BYTES, 5 * GiB),
     imageUrlTtlHours,
-    maxArtifactBytes: num(env.MAX_ARTIFACT_BYTES, 64 * MiB),
-    maxFileBytes: num(env.MAX_FILE_BYTES, 16 * MiB),
+    maxArtifactBytes: num(env.MAX_ARTIFACT_BYTES, 2 * GiB),
+    maxFileBytes: num(env.MAX_FILE_BYTES, 50 * MiB),
     imageRateLimitPerMinute: Math.max(
       0,
       num(env.IMAGE_RATE_LIMIT_PER_MINUTE, 120),
