@@ -78,32 +78,57 @@ How the manifest maps onto what the app does:
 
 ### Privacy
 
-Thumbnails are served by the app from the downloaded artifact through unguessable, expiring links (`/img/<signed token>`). GitHub fetches them through its image proxy, so the app never sees who views the PR. Anyone holding a link can open the image until it expires. If your screenshots contain sensitive data, set `images: false` for a text-only report, or run your own instance.
+What the app keeps, and where:
+
+- **Artifact images and manifests are cached on the server's disk** (`CACHE_DIR`, a volume in the container), so that the image links in a report keep working. The cache keeps an artifact for at most `CACHE_TTL_HOURS` (default 24 hours, counted from the download) and holds at most `CACHE_MAX_BYTES` in total (default 1 GiB; the oldest artifacts are deleted first), then deletes it. Only the PNG and JSON files of an artifact are kept; the zip is deleted as soon as they are extracted. **Nothing else is stored**: no database, no logs of who viewed an image.
+- When an artifact has been deleted from the cache (expired, evicted, or the cache was wiped), an image link posted earlier still works: the link says which artifact it belongs to and the app downloads it from GitHub again on demand, as long as GitHub still holds it (its retention is set in your repository, 90 days by default); after that the link answers `410` with a placeholder image.
+- **To wipe the cache** delete the volume or the directory: for the maintainer's deployment `docker compose down && docker volume rm pixsame-github-app-prod-cache`, anywhere else the `CACHE_DIR` directory. Nothing is lost that matters; the app rebuilds what it needs from GitHub.
+- Thumbnails are served by the app through expiring links (`/img/<signed token>`, valid for `IMAGE_URL_TTL_HOURS`, default 14 days). The links are **signed, not encrypted**: the token carries the installation id, owner, repository, run id, artifact id and the file path in the artifact, readable by anyone who has the link (base64, not secret). The signature only stops anyone from changing them. Anyone holding a link can open that image until it expires.
+- GitHub fetches the images through its own image proxy (camo) when it renders a comment, and that proxy may cache an image separately for its own purposes. The app cannot delete that copy, and a link expiring does not remove it. The app never sees who views the pull request.
+
+If your screenshots contain sensitive data, set `images: false` for a text-only report, or run your own instance.
 
 ## Running your own instance
 
 ### Environment
 
-| variable                      | meaning                                                                                                                                                                                     |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_ID`, `PRIVATE_KEY`       | GitHub App credentials (`PRIVATE_KEY` as PEM or base64 of the PEM)                                                                                                                          |
-| `WEBHOOK_SECRET`              | webhook secret configured on the app                                                                                                                                                        |
-| `IMAGE_URL_SECRET`            | signs image links, e.g. `openssl rand -hex 32`                                                                                                                                              |
-| `PUBLIC_URL`                  | public origin of this server, used in image links                                                                                                                                           |
-| `PORT`, `HOST`                | listen address, default `3100` / `0.0.0.0`                                                                                                                                                  |
-| `CACHE_DIR`                   | where extracted artifacts live; put it on a volume                                                                                                                                          |
-| `CACHE_TTL_HOURS`             | how long extracted artifacts are kept, default 168, raised to `IMAGE_URL_TTL_HOURS` if lower (so 336 by default)                                                                            |
-| `CACHE_MAX_BYTES`             | cache size cap, default 5 GiB (oldest artifacts go first)                                                                                                                                   |
-| `IMAGE_URL_TTL_HOURS`         | upper bound for image link lifetime, default 336                                                                                                                                            |
-| `MAX_ARTIFACT_BYTES`          | per-run download budget, default 2 GiB                                                                                                                                                      |
-| `MAX_FILE_BYTES`              | largest file extracted from an artifact, default 50 MiB                                                                                                                                     |
-| `IMAGE_RATE_LIMIT_PER_MINUTE` | image requests per client and minute, default 120, `0` disables; over it: `429` with `Retry-After`                                                                                          |
-| `IMAGE_RATE_LIMIT_BURST`      | image requests a client may make at once, default 30                                                                                                                                        |
-| `TRUST_PROXY_HEADER`          | header holding the client address behind a proxy, e.g. `x-forwarded-for` or `cf-connecting-ip` (last hop is used); empty (default): the socket address, forwarded headers are never trusted |
-| `MAX_CONCURRENT_DOWNLOADS`    | artifact downloads and extractions at the same time, default 2; others wait (cache hits are not affected)                                                                                   |
-| `MAX_DOWNLOAD_QUEUE`          | image requests allowed to wait for a download slot, default 50; beyond it: `503` with `Retry-After`                                                                                         |
-| `WEBHOOK_PROXY_URL`           | a [smee.io](https://smee.io) channel for local development                                                                                                                                  |
-| `LOG_LEVEL`, `LOG_FORMAT`     | Probot logging, `info` / `json` in production                                                                                                                                               |
+| variable                      | meaning                                                                                                                                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_ID`, `PRIVATE_KEY`       | GitHub App credentials (`PRIVATE_KEY` as PEM or base64 of the PEM)                                                                                                                           |
+| `WEBHOOK_SECRET`              | webhook secret configured on the app                                                                                                                                                         |
+| `IMAGE_URL_SECRET`            | signs image links, e.g. `openssl rand -hex 32`                                                                                                                                               |
+| `PUBLIC_URL`                  | public origin of this server, used in image links                                                                                                                                            |
+| `PORT`, `HOST`                | listen address, default `3100` / `0.0.0.0`                                                                                                                                                   |
+| `CACHE_DIR`                   | where extracted artifacts live; put it on a volume (the image uses `/data/cache`)                                                                                                            |
+| `CACHE_TTL_HOURS`             | how long an artifact stays on disk, default 24; it may be shorter than `IMAGE_URL_TTL_HOURS` (a link outliving the cached copy re-downloads the artifact)                                    |
+| `CACHE_MAX_BYTES`             | cap for everything in the cache directory, default 1 GiB (1073741824; oldest artifacts are deleted first)                                                                                    |
+| `IMAGE_URL_TTL_HOURS`         | upper bound for image link lifetime, default 336                                                                                                                                             |
+| `MAX_ARTIFACT_BYTES`          | largest artifact zip, and the most kept from it and from all artifacts of one run, default 256 MiB; never above half of `CACHE_MAX_BYTES`; a bigger one is skipped with a note in the report |
+| `MAX_FILE_BYTES`              | largest file extracted from an artifact, default 16 MiB; a bigger one is dropped                                                                                                             |
+| `IMAGE_RATE_LIMIT_PER_MINUTE` | image requests per client and minute, default 120, `0` disables; over it: `429` with `Retry-After`                                                                                           |
+| `IMAGE_RATE_LIMIT_BURST`      | image requests a client may make at once, default 30                                                                                                                                         |
+| `TRUST_PROXY_HEADER`          | header holding the client address behind a proxy, e.g. `x-forwarded-for` or `cf-connecting-ip` (last hop is used); empty (default): the socket address, forwarded headers are never trusted  |
+| `MAX_CONCURRENT_DOWNLOADS`    | artifact downloads and extractions at the same time, default 1; others wait (cache hits are not affected)                                                                                    |
+| `MAX_DOWNLOAD_QUEUE`          | image requests allowed to wait for a download slot, default 50; beyond it: `503` with `Retry-After`                                                                                          |
+| `WEBHOOK_PROXY_URL`           | a [smee.io](https://smee.io) channel for local development                                                                                                                                   |
+| `LOG_LEVEL`, `LOG_FORMAT`     | Probot logging, `info` / `json` in production                                                                                                                                                |
+
+#### Running on a small host
+
+The server never holds an artifact in memory: a zip is streamed to a temporary file in the cache directory (`.tmp/`, renamed away or deleted when done) and its entries are read from that file one at a time, so memory use does not grow with `MAX_ARTIFACT_BYTES`. The cache lives on disk and is capped by `CACHE_MAX_BYTES` (1 GiB by default, downloads in progress included; while an artifact is being extracted the directory can briefly hold up to one artifact more than the cap). A leftover of a crash (partial downloads and extractions) is deleted on startup, and the cache is swept on startup and every hour.
+
+Measured in the container (Node 24 alpine, one 212 MiB download and one 196 MiB download, then 60 artifacts of 32 MiB): the process stayed at about 110 to 125 MiB RSS and about 50 to 65 MiB of anonymous memory, and an idle server takes about 40 MiB. The kernel's page cache does fill a container memory limit when files are written (it is reclaimable and is not an out-of-memory condition), so judge by RSS, not by the container's `memory.current`. The production overlay `docker-compose.prod.yml` sets these limits for the 1 GB host, and the deploy workflow checks after `up -d` that they are applied:
+
+```yaml
+services:
+  app:
+    mem_limit: 384m
+    memswap_limit: 384m # no swap: the container is restarted instead of thrashing the host
+    environment:
+      NODE_OPTIONS: --max-old-space-size=192
+```
+
+`--max-old-space-size` bounds Node's JavaScript heap only (a run with a 128 MiB heap in a 256 MiB container also completed); the cap on memory is `mem_limit`. The 384 MiB is my choice for a shared host, not a measured minimum: change it in `docker-compose.prod.yml` and in the deploy check together. Keep `MAX_CONCURRENT_DOWNLOADS` at 1 or 2 and `MAX_DOWNLOAD_QUEUE` low, and keep the volume on the disk with room for `CACHE_MAX_BYTES` plus one artifact.
 
 ### Register the app
 
@@ -136,7 +161,7 @@ docker compose build && docker compose up
 
 ### Why a server at all?
 
-GitHub has no API for apps to upload images, `data:` URIs are stripped from markdown, and check-run images need a URL. Committing images somewhere would pollute repositories and still need auth for private ones. Serving them from the artifact cache behind signed links keeps everything inside the installation's own data, and swapping the disk cache for S3/R2 pre-signed URLs later is a one-module change.
+GitHub has no API for apps to upload images, `data:` URIs are stripped from markdown, and check-run images need a URL. Committing images somewhere would pollute repositories and still need auth for private ones. The app serves them behind signed, expiring links from a cache of the run's artifact on its own disk, which holds the images and manifests for at most `CACHE_TTL_HOURS` (default 24 hours) and at most `CACHE_MAX_BYTES` (default 1 GiB), then deletes them; nothing else is stored, and when an artifact has left the cache the app fetches it from GitHub again. GitHub's image proxy may cache an image separately. Swapping the disk cache for S3/R2 pre-signed URLs later is a one-module change (`src/disk-cache.ts` and the download step in `src/run.ts`).
 
 ## How it works
 

@@ -1,8 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readdir, rm, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import path from 'node:path';
 
 /** What an image link points at: one file inside one artifact of one run. */
 export type ImageRef = {
@@ -88,93 +87,6 @@ export const verifyImageToken = (
 
 export const imageUrl = (publicUrl: string, token: string) =>
   `${publicUrl}/img/${token}`;
-
-const segment = (value: string | number) => encodeURIComponent(String(value));
-
-/** `<root>/<installation>/<owner>/<repo>/<run>/<artifact>` */
-export const cacheDirFor = (
-  root: string,
-  ref: Pick<ImageRef, 'i' | 'o' | 'r' | 'run' | 'a'>,
-) =>
-  path.join(
-    root,
-    segment(ref.i),
-    segment(ref.o),
-    segment(ref.r),
-    segment(ref.run),
-    segment(ref.a),
-  );
-
-const ARTIFACT_DEPTH = 5;
-
-const listArtifactDirs = async (
-  dir: string,
-  depth: number,
-): Promise<string[]> => {
-  let names: string[];
-  try {
-    names = await readdir(dir);
-  } catch {
-    return [];
-  }
-  const dirs: string[] = [];
-  for (const name of names) {
-    const full = path.join(dir, name);
-    let info;
-    try {
-      info = await stat(full);
-    } catch {
-      continue;
-    }
-    if (!info.isDirectory()) continue;
-    if (depth === 1) dirs.push(full);
-    else dirs.push(...(await listArtifactDirs(full, depth - 1)));
-  }
-  return dirs;
-};
-
-const dirSize = async (dir: string): Promise<number> => {
-  let total = 0;
-  for (const name of await readdir(dir, { withFileTypes: true })) {
-    const full = path.join(dir, name.name);
-    if (name.isDirectory()) total += await dirSize(full);
-    else total += (await stat(full)).size;
-  }
-  return total;
-};
-
-/**
- * Removes artifact directories older than `ttlMs` and, if the cache is still
- * above `maxBytes`, the oldest remaining ones until it fits.
- */
-export const sweepCache = async (
-  root: string,
-  {
-    ttlMs,
-    maxBytes,
-    now = Date.now(),
-  }: { ttlMs: number; maxBytes: number; now?: number },
-): Promise<{ removed: number }> => {
-  const dirs = await listArtifactDirs(root, ARTIFACT_DEPTH);
-  const info = await Promise.all(
-    dirs.map(async (dir) => ({
-      dir,
-      mtimeMs: (await stat(dir)).mtimeMs,
-      size: await dirSize(dir),
-    })),
-  );
-  info.sort((a, b) => a.mtimeMs - b.mtimeMs);
-  let total = info.reduce((sum, d) => sum + d.size, 0);
-  let removed = 0;
-  for (const d of info) {
-    const expired = now - d.mtimeMs > ttlMs;
-    if (!expired && total <= maxBytes) continue;
-    await rm(d.dir, { recursive: true, force: true });
-    total -= d.size;
-    removed += 1;
-  }
-  return { removed };
-};
 
 /** 1x1 transparent PNG shown when the artifact behind a link has expired. */
 export const PLACEHOLDER_PNG = Buffer.from(
@@ -373,7 +285,12 @@ export const createImageHandler = ({
       res.writeHead(410, headers).end(PLACEHOLDER_PNG);
       return true;
     }
-    const info = await stat(resolved.file);
+    // the cap may have evicted the artifact since `resolve` returned
+    const info = await stat(resolved.file).catch(() => null);
+    if (!info) {
+      res.writeHead(404, { 'content-type': 'text/plain' }).end('not found');
+      return true;
+    }
     res.writeHead(200, { ...headers, 'content-length': info.size });
     if (req.method === 'HEAD') {
       res.end();

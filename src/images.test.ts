@@ -5,7 +5,6 @@ import path from 'node:path';
 import nock from 'nock';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
-  cacheDirFor,
   clientKeyFor,
   createBusyError,
   createHealthHandler,
@@ -15,9 +14,9 @@ import {
   imageUrl,
   PLACEHOLDER_PNG,
   signImageToken,
-  sweepCache,
   verifyImageToken,
 } from './images.js';
+import { cacheDirFor, sweepCache } from './disk-cache.js';
 import { must, png, tmpDir } from './test-utils.js';
 
 const ref = { i: 1, o: 'o', r: 'r', run: 555, a: 9, p: 'shots/a.png' };

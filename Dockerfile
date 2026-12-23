@@ -17,6 +17,8 @@ FROM base AS deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 
+# Runtime: artifacts are cached on the /data volume (capped by CACHE_MAX_BYTES, 1 GiB by default),
+# streamed to and from disk, never held in memory whole. See README, "Running on a small host".
 FROM node:24-alpine AS runtime
 # the commit this image was built from; printed by /healthz and in report footers
 ARG GIT_SHA=

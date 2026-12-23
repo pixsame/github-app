@@ -6,7 +6,7 @@ describe('readEnv abuse protection knobs', () => {
     expect(readEnv({})).toMatchObject({
       imageRateLimitPerMinute: 120,
       trustProxyHeader: undefined,
-      maxConcurrentDownloads: 2,
+      maxConcurrentDownloads: 1,
     });
   });
 
@@ -36,7 +36,11 @@ describe('readEnv', () => {
       publicUrl: 'http://localhost:3100',
       port: 3100,
       host: '0.0.0.0',
-      cacheTtlHours: 336,
+      cacheTtlHours: 24,
+      cacheMaxBytes: 1073741824,
+      maxArtifactBytes: 268435456,
+      maxFileBytes: 16777216,
+      maxConcurrentDownloads: 1,
       imageUrlTtlHours: 336,
     });
     expect(env.cacheDir).toContain('pixsame-github-app');
@@ -59,24 +63,41 @@ describe('readEnv', () => {
       imageUrlSecret: 'i',
       publicUrl: 'https://vr.example.test',
       port: 4000,
-      cacheTtlHours: 336,
+      cacheTtlHours: 24,
       maxFileBytes: 10,
       logLevel: 'debug',
     });
   });
 });
 
-describe('readEnv cache TTL', () => {
-  it('never lets the cache TTL fall below the image link TTL', () => {
+describe('readEnv cache limits', () => {
+  it('may keep artifacts for less time than an image link lives', () => {
     expect(
       readEnv({ CACHE_TTL_HOURS: '24', IMAGE_URL_TTL_HOURS: '48' }),
-    ).toMatchObject({ cacheTtlHours: 48, imageUrlTtlHours: 48 });
+    ).toMatchObject({ cacheTtlHours: 24, imageUrlTtlHours: 48 });
   });
 
-  it('keeps a longer cache TTL', () => {
+  it('keeps a longer cache TTL when asked to', () => {
+    expect(readEnv({ CACHE_TTL_HOURS: '1000' })).toMatchObject({
+      cacheTtlHours: 1000,
+    });
+  });
+
+  it('keeps the artifact cap below the cache cap, so a zip and its content fit together', () => {
     expect(
-      readEnv({ CACHE_TTL_HOURS: '1000', IMAGE_URL_TTL_HOURS: '48' }),
-    ).toMatchObject({ cacheTtlHours: 1000 });
+      readEnv({
+        CACHE_MAX_BYTES: '1000',
+        MAX_ARTIFACT_BYTES: '5000',
+        MAX_FILE_BYTES: '5000',
+      }),
+    ).toMatchObject({
+      cacheMaxBytes: 1000,
+      maxArtifactBytes: 500,
+      maxFileBytes: 500,
+    });
+    expect(
+      readEnv({ CACHE_MAX_BYTES: '0', MAX_ARTIFACT_BYTES: '-4' }),
+    ).toMatchObject({ cacheMaxBytes: 1, maxArtifactBytes: 1 });
   });
 });
 
