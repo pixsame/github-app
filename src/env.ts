@@ -12,10 +12,12 @@ export type Env = {
   cacheDir: string;
   port: number;
   host: string;
+  /** How long an artifact stays on disk. */
   cacheTtlHours: number;
+  /** Cap for everything in the cache directory, downloads in progress included (default 1 GiB). */
   cacheMaxBytes: number;
   imageUrlTtlHours: number;
-  /** Cap for one artifact download and for all downloads of one run. */
+  /** Cap for one artifact download, for the bytes kept from it and for all artifacts of one run; never above half of `cacheMaxBytes`. */
   maxArtifactBytes: number;
   /** Cap for a single file inside an artifact. */
   maxFileBytes: number;
@@ -56,6 +58,15 @@ export const readEnv = (env: NodeJS.ProcessEnv = process.env): Env => {
   const port = num(env.PORT, 3100);
   const webhookSecret = env.WEBHOOK_SECRET || 'development';
   const imageUrlTtlHours = num(env.IMAGE_URL_TTL_HOURS, 24 * 14);
+  const cacheMaxBytes = Math.max(1, num(env.CACHE_MAX_BYTES, GiB));
+  // the zip and what is extracted from it are on disk at the same time: both must fit under the cap
+  const maxArtifactBytes = Math.max(
+    1,
+    Math.min(
+      num(env.MAX_ARTIFACT_BYTES, 256 * MiB),
+      Math.floor(cacheMaxBytes / 2),
+    ),
+  );
   return {
     appId: env.APP_ID || undefined,
     privateKey: decodePrivateKey(env.PRIVATE_KEY),
@@ -68,12 +79,15 @@ export const readEnv = (env: NodeJS.ProcessEnv = process.env): Env => {
     cacheDir: env.CACHE_DIR || path.join(os.tmpdir(), 'pixsame-github-app'),
     port,
     host: env.HOST || '0.0.0.0',
-    // never shorter than the link TTL: a valid link must not trigger a re-download of a swept artifact
-    cacheTtlHours: Math.max(num(env.CACHE_TTL_HOURS, 24 * 7), imageUrlTtlHours),
-    cacheMaxBytes: num(env.CACHE_MAX_BYTES, 5 * GiB),
+    // may be shorter than the link TTL: a link outliving the cache entry re-downloads the artifact
+    cacheTtlHours: Math.max(0, num(env.CACHE_TTL_HOURS, 24)),
+    cacheMaxBytes,
     imageUrlTtlHours,
-    maxArtifactBytes: num(env.MAX_ARTIFACT_BYTES, 2 * GiB),
-    maxFileBytes: num(env.MAX_FILE_BYTES, 50 * MiB),
+    maxArtifactBytes,
+    maxFileBytes: Math.min(
+      Math.max(1, num(env.MAX_FILE_BYTES, 16 * MiB)),
+      maxArtifactBytes,
+    ),
     imageRateLimitPerMinute: Math.max(
       0,
       num(env.IMAGE_RATE_LIMIT_PER_MINUTE, 120),
@@ -82,7 +96,7 @@ export const readEnv = (env: NodeJS.ProcessEnv = process.env): Env => {
     trustProxyHeader: env.TRUST_PROXY_HEADER?.trim().toLowerCase() || undefined,
     maxConcurrentDownloads: Math.max(
       1,
-      Math.floor(num(env.MAX_CONCURRENT_DOWNLOADS, 2)),
+      Math.floor(num(env.MAX_CONCURRENT_DOWNLOADS, 1)),
     ),
     maxDownloadQueue: Math.max(0, Math.floor(num(env.MAX_DOWNLOAD_QUEUE, 50))),
     webhookProxyUrl: env.WEBHOOK_PROXY_URL || undefined,

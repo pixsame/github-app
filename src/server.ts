@@ -1,8 +1,9 @@
 import { Probot, Server } from 'probot';
 import { assertSafeEnv } from './env-guard.js';
 import { readEnv } from './env.js';
-import { sweepCache } from './images.js';
+import { cleanupPartial, sweepCache } from './disk-cache.js';
 import { createApp } from './index.js';
+import { inFlightDirs } from './run.js';
 
 assertSafeEnv();
 const env = readEnv();
@@ -20,6 +21,12 @@ const server = new Server({
   webhookProxy: env.webhookProxyUrl,
 });
 
+// leftovers of a crash (partial downloads and extractions) go before the first request is served
+await cleanupPartial(env.cacheDir).catch((error: unknown) => {
+  // eslint-disable-next-line no-console
+  console.error('cache cleanup failed', error);
+});
+
 await server.load(createApp({ env }));
 await server.start();
 
@@ -27,6 +34,7 @@ const sweep = () =>
   sweepCache(env.cacheDir, {
     ttlMs: env.cacheTtlHours * 3600_000,
     maxBytes: env.cacheMaxBytes,
+    protect: inFlightDirs,
   }).catch((error: unknown) => {
     // eslint-disable-next-line no-console
     console.error('cache sweep failed', error);

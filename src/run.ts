@@ -9,6 +9,7 @@ import {
   findManifestFiles,
   keepImagesAndManifests,
   listMatchingArtifacts,
+  ArtifactTooLargeError,
   type ArtifactRef,
   type ExtractedFiles,
   type FetchLike,
@@ -17,6 +18,12 @@ import type { Config } from './config.js';
 import type { Env } from './env.js';
 import {
   cacheDirFor,
+  dirSize,
+  evictToFit,
+  INDEX_FILE,
+  tmpDirFor,
+} from './disk-cache.js';
+import {
   createBusyError,
   imageUrl,
   signImageToken,
@@ -75,7 +82,6 @@ export type LoadRunDeps = {
  * files). A zip entry can only ever land inside `content/`, so it cannot
  * reach the index.
  */
-const INDEX_FILE = 'index-v2.json';
 const CONTENT_DIR = 'content';
 
 type FileIndex = Record<string, { size: number; path: string }>;
@@ -134,6 +140,18 @@ const readCached = async (dir: string): Promise<ExtractedFiles | null> => {
   }
 };
 
+const inFlight = new Map<string, Promise<ExtractedFiles>>();
+
+/** Artifact directories being filled right now; the sweep and the cap must not remove them. */
+export const inFlightDirs = (): ReadonlySet<string> => new Set(inFlight.keys());
+
+/**
+ * Downloads the zip to `<cache>/.tmp/<id>.zip` (streamed, never held in
+ * memory), extracts the wanted entries from that file into a staging
+ * directory, and publishes the artifact by renames. Every file written counts
+ * against `cacheMaxBytes`: older artifacts are evicted to make room, and an
+ * artifact that cannot fit is refused. Whatever fails leaves no files behind.
+ */
 const downloadAndExtract = async (
   octokit: ProbotOctokit,
   loc: Pick<RunLocator, 'owner' | 'repo'>,
@@ -143,11 +161,14 @@ const downloadAndExtract = async (
   deps: LoadRunDeps,
 ): Promise<ExtractedFiles> => {
   await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
   const id = randomUUID();
-  const zipPath = `${dir}.${id}.zip`;
+  const tmpDir = tmpDirFor(env.cacheDir);
+  await mkdir(tmpDir, { recursive: true });
+  const zipPath = path.join(tmpDir, `${id}.zip`);
   const staging = path.join(dir, `staging-${id}`);
   const contentDir = path.join(dir, CONTENT_DIR);
+  // this artifact's own directory is never evicted to make room for itself
+  const protect = (): ReadonlySet<string> => new Set([...inFlightDirs(), dir]);
   try {
     await downloadArtifactZip(
       octokit,
@@ -155,9 +176,18 @@ const downloadAndExtract = async (
       zipPath,
       { maxBytes: env.maxArtifactBytes, fetchImpl: deps.fetchImpl },
     );
+    // the zip is on disk now: make room for it before extracting more
+    if (
+      (await evictToFit(env.cacheDir, env.cacheMaxBytes, protect())) >
+      env.cacheMaxBytes
+    ) {
+      throw new ArtifactTooLargeError(env.cacheMaxBytes);
+    }
+    await mkdir(dir, { recursive: true });
     const extracted = await extractZip(zipPath, staging, {
       keep: keepImagesAndManifests,
       maxFileBytes: env.maxFileBytes,
+      maxTotalBytes: env.maxArtifactBytes,
     });
     const index = relativeFiles(staging, extracted);
     // a reader never sees a half-extracted `content/`: it appears by rename
@@ -168,6 +198,14 @@ const downloadAndExtract = async (
     const indexTmp = path.join(dir, `${INDEX_FILE}.${id}.tmp`);
     await writeFile(indexTmp, JSON.stringify(index));
     await rename(indexTmp, path.join(dir, INDEX_FILE));
+    // the zip goes first, then older artifacts until the new one fits
+    await rm(zipPath, { force: true });
+    if (
+      (await evictToFit(env.cacheDir, env.cacheMaxBytes, protect())) >
+      env.cacheMaxBytes
+    ) {
+      throw new ArtifactTooLargeError(env.cacheMaxBytes, await dirSize(dir));
+    }
     return files;
   } catch (error) {
     await rm(dir, { recursive: true, force: true });
@@ -214,8 +252,6 @@ const gateFor = (env: Env): Gate => {
   }
   return gate;
 };
-
-const inFlight = new Map<string, Promise<ExtractedFiles>>();
 
 /**
  * Makes an artifact's PNGs and manifests available on disk, downloading and
@@ -434,7 +470,8 @@ export const readActualImage = async (
   entry: MergedEntry,
 ): Promise<Buffer | null> => {
   const located = locateImage(loaded, entry, 'actual');
-  return located ? readFile(located.file) : null;
+  // the file may have been evicted since the run was loaded
+  return located ? readFile(located.file).catch(() => null) : null;
 };
 
 /** Builds the `images(entry)` function the report needs. */
