@@ -1,0 +1,16 @@
+{
+  "name": "@pixsame/github-app-record-demo",
+  "description": "Records the Pixsame GitHub App review flow on a throwaway repo. Dev tooling only, not part of the app or the Docker image.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "record": "node record-demo.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}
