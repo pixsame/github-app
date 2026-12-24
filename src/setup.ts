@@ -1,6 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { clientKeyFor, createRateLimiter } from './images.js';
+import { escapeHtml, renderError, renderSuccess } from './setup-page.js';
+
+export { escapeHtml };
 
 const AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -43,22 +46,11 @@ export type SetupHandlerDeps = {
   log?: SetupLog;
 };
 
-export const escapeHtml = (value: unknown): string =>
-  String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 
 /** Constant-time string comparison (both sides are hashed first, so lengths do not leak). */
 export const safeEqual = (a: string, b: string): boolean =>
   timingSafeEqual(sha256(a), sha256(b));
-
-const page = (title: string, body: string): string =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;color:#1f2328}code,pre{background:#f6f8fa;border-radius:4px;padding:.1em .3em}pre{padding:.75em;overflow:auto}a{color:#0969da}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
 
 const securityHeaders = {
   'content-type': 'text/html; charset=utf-8',
@@ -149,15 +141,9 @@ export const createSetupHandler = ({
   };
 
   const fail = (res: ServerResponse, status: number, message: string) =>
-    send(
-      res,
-      status,
-      page(
-        'Setup did not complete',
-        `<p>${escapeHtml(message)}</p><p>Start again from the installation page on GitHub, or open <code>${escapeHtml(redirectUri)}</code>.</p>`,
-      ),
-      { 'set-cookie': cookie('', 0) },
-    );
+    send(res, status, renderError(message, redirectUri), {
+      'set-cookie': cookie('', 0),
+    });
 
   const request = async (
     url: string,
@@ -299,22 +285,16 @@ export const createSetupHandler = ({
     }
   };
 
-  const render = (result: Extract<SetupResult, { kind: 'ok' }>) => {
-    const { user, installation, purchases } = result;
-    const where = installation
-      ? `<p>Installed on <strong>${escapeHtml(installation.account?.login ?? 'your account')}</strong>${installation.account?.type ? ` (${escapeHtml(installation.account.type)})` : ''}, signed in as <strong>${escapeHtml(user.login)}</strong>.</p>`
-      : `<p>Signed in as <strong>${escapeHtml(user.login)}</strong>.</p>`;
-    const plans = purchases.length
-      ? `<p>Marketplace plan: ${purchases.map((p) => `<strong>${escapeHtml(p.plan)}</strong> (${escapeHtml(p.account.login)})`).join(', ')}.</p>`
-      : '';
-    const docs = /^https?:\/\//.test(docsUrl)
-      ? `<p><a href="${escapeHtml(docsUrl)}" rel="noopener noreferrer">Read the setup guide</a></p>`
-      : '';
-    return page(
-      'pixsame is installed',
-      `${where}${plans}<h2>What to do next</h2><ol><li>Make your workflow upload the visual regression manifest and the screenshots as an artifact (with <code>actions/upload-artifact</code>, also when the tests fail).</li><li>Open a pull request with a changed screenshot. Pixsame comments with the diffs when the run finishes.</li></ol><p>A <code>.github/pixsame.yml</code> file is optional. Add one only to change the defaults.</p>${docs}`,
-    );
-  };
+  const render = (result: Extract<SetupResult, { kind: 'ok' }>) =>
+    renderSuccess({
+      user: result.user.login,
+      account: result.installation?.account ?? null,
+      plans: result.purchases.map((p) => ({
+        plan: p.plan,
+        account: p.account.login,
+      })),
+      docsUrl,
+    });
 
   return async (
     req: IncomingMessage,
