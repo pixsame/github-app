@@ -58,6 +58,11 @@ describe('setup pages', () => {
     const value = new URL(url).searchParams.get('value');
     expect(value).toBe(WORKFLOWS.cypress);
     expect(url.length).toBeLessThan(4000);
+    for (const runner of ['playwright', 'cypress', 'vitest'] as const) {
+      expect(
+        newFileUrl({ fullName: 'acme/web', branch: 'main' }, runner).length,
+      ).toBeLessThan(4000);
+    }
   });
 
   it('keeps the workflows in step with the docs when the docs are next to it', () => {
@@ -67,5 +72,6 @@ describe('setup pages', () => {
     const blocks = [...md.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1]);
     expect(blocks).toContain(WORKFLOWS.cypress);
     expect(blocks).toContain(WORKFLOWS.playwright);
+    expect(blocks).toContain(WORKFLOWS.vitest);
   });
 });

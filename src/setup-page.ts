@@ -55,11 +55,16 @@ export type SetupRepo = { fullName: string; branch: string };
 
 const WORKFLOW_FILE = '.github/workflows/visual-regression.yml';
 
-const workflow = (setup: string, run: string, paths: string[]): string =>
+const workflow = (
+  job: string,
+  setup: string,
+  run: string,
+  paths: string[],
+): string =>
   `name: visual
 on: pull_request
 jobs:
-  e2e:
+  ${job}:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -75,9 +80,10 @@ ${setup}      - run: ${run}
           path: |
 ${paths.map((p) => `            ${p}\n`).join('')}`;
 
-/** Workflow files for the two runners with a plugin; the same as the docs on pixsame.com. */
+/** Workflow files for the runners with a plugin; the same as the docs on pixsame.com. */
 export const WORKFLOWS = {
   playwright: workflow(
+    'e2e',
     '      - run: npx playwright install --with-deps\n',
     'npx playwright test',
     [
@@ -85,10 +91,19 @@ export const WORKFLOWS = {
       'tests/**/__image_snapshots__/**',
     ],
   ),
-  cypress: workflow('', 'npx cypress run', [
+  cypress: workflow('e2e', '', 'npx cypress run', [
     'cypress/screenshots/visual-regression-manifest.*.json',
     'cypress/**/__image_snapshots__/**',
   ]),
+  vitest: workflow(
+    'test',
+    '      - run: npx playwright install --with-deps chromium\n',
+    'npx vitest run',
+    [
+      'test-results/visual-regression-manifest.*.json',
+      'src/**/__image_snapshots__/**',
+    ],
+  ),
 } as const;
 
 /** GitHub's "new file" editor with the name and the content filled in. */
@@ -125,7 +140,7 @@ export const renderSuccess = (input: SuccessInput): string => {
     ? `<h2>Add the workflow</h2><p>Each link opens GitHub's editor with the file filled in. Check it, then commit it. Change the paths if your snapshots are somewhere else.</p><ul class="repos">${repos
         .map(
           (r) =>
-            `<li><span>${escapeHtml(r.fullName)}</span><span class="links"><a href="${escapeHtml(newFileUrl(r, 'playwright'))}" rel="noopener noreferrer">Playwright</a><a href="${escapeHtml(newFileUrl(r, 'cypress'))}" rel="noopener noreferrer">Cypress</a></span></li>`,
+            `<li><span>${escapeHtml(r.fullName)}</span><span class="links"><a href="${escapeHtml(newFileUrl(r, 'playwright'))}" rel="noopener noreferrer">Playwright</a><a href="${escapeHtml(newFileUrl(r, 'cypress'))}" rel="noopener noreferrer">Cypress</a><a href="${escapeHtml(newFileUrl(r, 'vitest'))}" rel="noopener noreferrer">Vitest</a></span></li>`,
         )
         .join(
           '',
