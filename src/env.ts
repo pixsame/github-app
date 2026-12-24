@@ -34,9 +34,18 @@ export type Env = {
   webhookProxyUrl?: string;
   logLevel?: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
   logFormat?: 'json' | 'pretty';
+  /** OAuth client id of the GitHub App; with `githubClientSecret` it enables `GET /setup`. */
+  githubClientId?: string;
+  /** Client secret of the GitHub App. Never log it. */
+  githubClientSecret?: string;
+  /** Page the `/setup` result links to. */
+  setupDocsUrl: string;
   /** Commit this build was deployed from (`DEPLOYED_COMMIT`, set by the image build); shown in `/healthz` and report footers. */
   deployedCommit?: string;
 };
+
+export const DEFAULT_SETUP_DOCS_URL =
+  'https://pixsame.com/docs/integrations/github-app/';
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
@@ -102,6 +111,9 @@ export const readEnv = (env: NodeJS.ProcessEnv = process.env): Env => {
     webhookProxyUrl: env.WEBHOOK_PROXY_URL || undefined,
     logLevel: env.LOG_LEVEL as Env['logLevel'],
     logFormat: env.LOG_FORMAT as Env['logFormat'],
+    githubClientId: env.GITHUB_CLIENT_ID?.trim() || undefined,
+    githubClientSecret: env.GITHUB_CLIENT_SECRET?.trim() || undefined,
+    setupDocsUrl: env.SETUP_DOCS_URL?.trim() || DEFAULT_SETUP_DOCS_URL,
     deployedCommit: env.DEPLOYED_COMMIT || undefined,
   };
 };
