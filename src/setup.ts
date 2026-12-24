@@ -1,6 +1,14 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { clientKeyFor, createRateLimiter } from './images.js';
+import {
+  escapeHtml,
+  renderError,
+  renderSuccess,
+  type SetupRepo,
+} from './setup-page.js';
+
+export { escapeHtml };
 
 const AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -9,6 +17,9 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const COOKIE_NAME = 'pixsame_setup';
 const COOKIE_MAX_AGE_SECONDS = 600;
 const MAX_INSTALLATION_PAGES = 10;
+const MAX_SETUP_REPOS = 10;
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+const BRANCH_NAME = /^[\w./-]{1,200}$/;
 
 const SETUP_ROUTE = /^\/setup\/?$/;
 const DIGITS = /^\d{1,19}$/;
@@ -43,22 +54,11 @@ export type SetupHandlerDeps = {
   log?: SetupLog;
 };
 
-export const escapeHtml = (value: unknown): string =>
-  String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 
 /** Constant-time string comparison (both sides are hashed first, so lengths do not leak). */
 export const safeEqual = (a: string, b: string): boolean =>
   timingSafeEqual(sha256(a), sha256(b));
-
-const page = (title: string, body: string): string =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;color:#1f2328}code,pre{background:#f6f8fa;border-radius:4px;padding:.1em .3em}pre{padding:.75em;overflow:auto}a{color:#0969da}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
 
 const securityHeaders = {
   'content-type': 'text/html; charset=utf-8',
@@ -78,6 +78,8 @@ type SetupResult =
       user: Account;
       installation: Installation | null;
       purchases: Purchase[];
+      repos: SetupRepo[];
+      reposTotal: number;
     }
   | { kind: 'error'; status: number; message: string };
 
@@ -149,15 +151,9 @@ export const createSetupHandler = ({
   };
 
   const fail = (res: ServerResponse, status: number, message: string) =>
-    send(
-      res,
-      status,
-      page(
-        'Setup did not complete',
-        `<p>${escapeHtml(message)}</p><p>Start again from the installation page on GitHub, or open <code>${escapeHtml(redirectUri)}</code>.</p>`,
-      ),
-      { 'set-cookie': cookie('', 0) },
-    );
+    send(res, status, renderError(message, redirectUri), {
+      'set-cookie': cookie('', 0),
+    });
 
   const request = async (
     url: string,
@@ -194,6 +190,37 @@ export const createSetupHandler = ({
       // best effort: the token expires on its own after 8 hours
       log('warn', {}, 'setup: could not revoke the user token');
     });
+  };
+
+  const listRepos = async (
+    installationId: number,
+    token: string,
+  ): Promise<{ repos: SetupRepo[]; total: number }> => {
+    const res = await apiGet(
+      `/user/installations/${installationId}/repositories?per_page=${MAX_SETUP_REPOS}`,
+      token,
+    ).catch(() => null);
+    if (!res?.ok || !isRecord(res.body)) return { repos: [], total: 0 };
+    const items = Array.isArray(res.body.repositories)
+      ? (res.body.repositories as unknown[])
+      : [];
+    const repos = items.flatMap((item): SetupRepo[] => {
+      if (!isRecord(item)) return [];
+      const fullName = str(item.full_name);
+      const branch = str(item.default_branch);
+      // GitHub names are letters, digits, dots, dashes and underscores: anything else is not put in a link
+      return fullName &&
+        branch &&
+        REPO_NAME.test(fullName) &&
+        BRANCH_NAME.test(branch)
+        ? [{ fullName, branch }]
+        : [];
+    });
+    const total =
+      typeof res.body.total_count === 'number'
+        ? res.body.total_count
+        : repos.length;
+    return { repos: repos.slice(0, MAX_SETUP_REPOS), total };
   };
 
   const complete = async (
@@ -293,28 +320,28 @@ export const createSetupHandler = ({
               return account && plan ? [{ account, plan }] : [];
             })
           : [];
-      return { kind: 'ok', user, installation, purchases };
+      // the repositories of this installation, for the "add the workflow" links; best effort
+      const { repos, total: reposTotal } = installation
+        ? await listRepos(installation.id, token)
+        : { repos: [], total: 0 };
+      return { kind: 'ok', user, installation, purchases, repos, reposTotal };
     } finally {
       await revoke(token);
     }
   };
 
-  const render = (result: Extract<SetupResult, { kind: 'ok' }>) => {
-    const { user, installation, purchases } = result;
-    const where = installation
-      ? `<p>Installed on <strong>${escapeHtml(installation.account?.login ?? 'your account')}</strong>${installation.account?.type ? ` (${escapeHtml(installation.account.type)})` : ''}, signed in as <strong>${escapeHtml(user.login)}</strong>.</p>`
-      : `<p>Signed in as <strong>${escapeHtml(user.login)}</strong>.</p>`;
-    const plans = purchases.length
-      ? `<p>Marketplace plan: ${purchases.map((p) => `<strong>${escapeHtml(p.plan)}</strong> (${escapeHtml(p.account.login)})`).join(', ')}.</p>`
-      : '';
-    const docs = /^https?:\/\//.test(docsUrl)
-      ? `<p><a href="${escapeHtml(docsUrl)}" rel="noopener noreferrer">Read the setup guide</a></p>`
-      : '';
-    return page(
-      'pixsame is installed',
-      `${where}${plans}<h2>What to do next</h2><ol><li>Make your workflow upload the visual regression manifest and the screenshots as an artifact (with <code>actions/upload-artifact</code>, also when the tests fail).</li><li>Open a pull request with a changed screenshot. Pixsame comments with the diffs when the run finishes.</li></ol><p>A <code>.github/pixsame.yml</code> file is optional. Add one only to change the defaults.</p>${docs}`,
-    );
-  };
+  const render = (result: Extract<SetupResult, { kind: 'ok' }>) =>
+    renderSuccess({
+      user: result.user.login,
+      account: result.installation?.account ?? null,
+      plans: result.purchases.map((p) => ({
+        plan: p.plan,
+        account: p.account.login,
+      })),
+      docsUrl,
+      repos: result.repos,
+      reposTotal: result.reposTotal,
+    });
 
   return async (
     req: IncomingMessage,
