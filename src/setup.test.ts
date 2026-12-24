@@ -216,6 +216,7 @@ describe('GET /setup', () => {
       'href="https://github.com/acme/web/new/main?filename=.github/workflows/visual-regression.yml&amp;value=name%3A%20visual%0A',
     );
     expect(html).toContain('/acme/api/new/release/1.x?filename=');
+    expect(html).toContain('>Vitest</a>');
     expect(html).not.toContain('odd name');
     expect(html).toContain('Showing 2 of 12 repositories.');
     expect(html).toContain('href="https://docs.example.test/g"');
