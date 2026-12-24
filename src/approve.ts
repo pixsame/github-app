@@ -164,6 +164,22 @@ export const isUnfamiliarLocation = async (
   return !(await dirHasPng(octokit, repoRef, ref, path, cache));
 };
 
+/** Why a screenshot with this status has nothing to approve, in words for the person who asked. */
+export const notApprovable = (status: string): string => {
+  switch (status) {
+    case 'passed':
+      return 'it passed, so there is nothing to approve';
+    case 'created':
+      return 'the run created this baseline instead of comparing it, so there is nothing to approve';
+    case 'updated':
+      return 'the run already updated this baseline, so there is nothing to approve';
+    case 'approved':
+      return 'it is already marked approved in the run, so there is nothing to approve';
+    default:
+      return `its status is \`${status}\`, which needs no approval`;
+  }
+};
+
 /**
  * Key hashes of the entries "approve all" would leave out as an unfamiliar
  * location, for the report. A failed lookup flags nothing (approval repeats
@@ -284,10 +300,7 @@ export const approve = async (
     for (const merged of entries) {
       const { entry } = merged;
       if (!needsHuman(entry.status)) {
-        skipped.push({
-          entry: merged,
-          reason: `status is \`${entry.status}\``,
-        });
+        skipped.push({ entry: merged, reason: notApprovable(entry.status) });
         continue;
       }
       if (merged.unapprovableReason || !merged.repoPaths.baseline) {

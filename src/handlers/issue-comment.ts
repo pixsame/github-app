@@ -12,6 +12,31 @@ import { loadRun, readActualImage, type LoadRunDeps } from '../run.js';
 import { verifyRunForApproval } from '../run-binding.js';
 
 /** Aliases accepted next to the configured command. */
+const RUN_STATUS_ORDER = [
+  'failed',
+  'missing-baseline',
+  'created',
+  'updated',
+  'approved',
+  'passed',
+];
+
+/** " (1 created, 4 passed)": what the run did contain, so that an empty approval is not a riddle. */
+const describeRun = (statuses: string[]): string => {
+  const counts = new Map<string, number>();
+  for (const status of statuses) {
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+  }
+  const rank = (status: string): number => {
+    const i = RUN_STATUS_ORDER.indexOf(status);
+    return i < 0 ? RUN_STATUS_ORDER.length : i;
+  };
+  const parts = [...counts]
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([status, n]) => `${n} ${status}`);
+  return parts.length ? ` (${parts.join(', ')})` : '';
+};
+
 export const BUILTIN_COMMANDS = ['approve-visuals', 'regenerate-visuals'];
 
 /** The umbrella command: `/pixsame approve [names…]`; `regenerate` and `refresh` are accepted as well. */
@@ -226,7 +251,9 @@ export const handleIssueComment = async (
   if (problems.length || result.approved.length === 0) {
     const head = result.commitSha
       ? `approved ${result.approved.length} screenshot${result.approved.length === 1 ? '' : 's'} in ${result.commitSha.slice(0, 7)}.`
-      : 'nothing was committed.';
+      : problems.length
+        ? 'nothing was committed.'
+        : `nothing was committed: there is nothing to approve in this run, because no screenshot failed or is missing a baseline${describeRun(loaded.run.entries.map((e) => e.entry.status))}.`;
     await reply(
       octokit,
       repoRef,

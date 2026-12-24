@@ -255,7 +255,9 @@ describe('approve', () => {
       { run: run(), readActual: async () => png('x') },
     );
     expect(named.unknown).toEqual(['ghost_#0']);
-    expect(named.skipped[0]?.reason).toBe('status is `passed`');
+    expect(named.skipped[0]?.reason).toBe(
+      'it passed, so there is nothing to approve',
+    );
   });
 
   describe('hardening', () => {
