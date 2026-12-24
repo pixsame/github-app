@@ -312,7 +312,7 @@ export const createSetupHandler = ({
       : '';
     return page(
       'pixsame is installed',
-      `${where}${plans}<h2>What to do next</h2><ol><li>Add a <code>.github/pixsame.yml</code> file to your repository.</li><li>Make your workflow upload the visual regression manifest as an artifact (with <code>actions/upload-artifact</code>, also when the tests fail).</li></ol>${docs}`,
+      `${where}${plans}<h2>What to do next</h2><ol><li>Make your workflow upload the visual regression manifest and the screenshots as an artifact (with <code>actions/upload-artifact</code>, also when the tests fail).</li><li>Open a pull request with a changed screenshot. Pixsame comments with the diffs when the run finishes.</li></ol><p>A <code>.github/pixsame.yml</code> file is optional. Add one only to change the defaults.</p>${docs}`,
     );
   };
 

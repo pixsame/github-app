@@ -199,7 +199,9 @@ describe('GET /setup', () => {
     expect(html).toContain('octocat');
     expect(html).toContain('acme');
     expect(html).toContain('Free');
+    expect(html).toContain('upload-artifact');
     expect(html).toContain('.github/pixsame.yml');
+    expect(html).toContain('optional');
     expect(html).toContain('href="https://docs.example.test/g"');
     expect(res.headers.get('content-security-policy')).toBe(
       "default-src 'none'; style-src 'unsafe-inline'",
