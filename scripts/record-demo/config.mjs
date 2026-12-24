@@ -32,6 +32,8 @@ export const config = {
   approveCommitText: 'approve visual baselines',
   /** A recorded take that fails before anything on the repo changed is thrown away and recorded again, this many times. */
   takeAttempts: 3,
+  /** Longest a recorded take waits for one element or image. A slower page fails the take, which is recorded again. */
+  takeWaitMs: 8000,
   timeoutsMs: {
     report: 6 * 60_000,
     ci: 8 * 60_000,
@@ -60,7 +62,9 @@ export const config = {
     /** Container of one issue comment, from its REST API id. */
     commentContainer: (commentId) => `#issuecomment-${commentId}`,
     /** The author link of a comment made by an App, inside the container. */
-    commentAuthorLink: (slug) => `a[href="/apps/${slug}"]`,
+    commentAuthorLink: (slug) => `a.author[href="/apps/${slug}"]`,
+    /** Any issue comment container; counted before and after a comment is posted. */
+    anyComment: '[id^="issuecomment-"]',
     /** Landmark that holds a check run page's content; the Approve button is looked up only inside it. */
     checkRunMain: 'main',
     /** The check run's title on its page, "<app name> / <check name>" (a span in the header; the sidebar also lists other checks by name, so the bare name is not enough). */

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import {
   approveButtonOnPage,
+  assertOnCheckRun,
   assertStateOutsideRepo,
   botCommentOnPage,
   login,
@@ -32,6 +33,15 @@ let debugDir;
 const runFile = path.join(defaults.tmpDir, 'run.json');
 const clipPath = (n) => path.join(cfg.tmpDir, 'clips', `clip-${n}.webm`);
 const shotPath = (i) => path.join(cfg.outDir, cfg.screenshots[i].file);
+// Screenshots are taken inside a take, into tmp; they reach the output folder only when the take succeeded.
+const tmpShotPath = (i) =>
+  path.join(cfg.tmpDir, 'shots', cfg.screenshots[i].file);
+const publishShots = async (...indices) => {
+  await fs.mkdir(cfg.outDir, { recursive: true });
+  for (const i of indices) {
+    await fs.copyFile(tmpShotPath(i), shotPath(i));
+  }
+};
 const hold = (page, seconds) => page.waitForTimeout(seconds * 1000);
 
 /** What the run created; saved after every step so --from-step and --cleanup can continue. */
@@ -105,6 +115,10 @@ async function preflight(needsBrowser) {
   console.log(`  gh account (creates the branch and PR): ${ghLogin}`);
   if (needsBrowser) {
     await checkFfmpeg();
+    await fs.rm(path.join(cfg.tmpDir, 'video'), {
+      recursive: true,
+      force: true,
+    });
     if (!(await fs.stat(cfg.statePath).catch(() => null))) {
       throw new Error(
         `No session file at ${cfg.statePath}. Run the one-time login first: node record-demo.mjs --login`,
@@ -137,7 +151,13 @@ async function preflight(needsBrowser) {
 }
 
 let browser;
-const launch = async () => (browser ??= await chromium.launch());
+// Playwright's own signal handlers are off, so the script's handler can clean up the PR before the process exits.
+const launch = async () =>
+  (browser ??= await chromium.launch({
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+  }));
 
 // Each step is a named function. Steps marked "browser" were not run against real GitHub (see README).
 const steps = [
@@ -168,6 +188,15 @@ const steps = [
       await saveRun();
       for (const i of cfg.screenshots.keys())
         await fs.rm(shotPath(i), { force: true });
+      // Clips and screenshots of an earlier run must not end up in this run's output.
+      await fs.rm(path.join(cfg.tmpDir, 'clips'), {
+        recursive: true,
+        force: true,
+      });
+      await fs.rm(path.join(cfg.tmpDir, 'shots'), {
+        recursive: true,
+        force: true,
+      });
       console.log(`  opened ${pr.url} from ${run.branch}`);
     },
   },
@@ -217,9 +246,9 @@ const steps = [
           `repos/${cfg.repo}/pulls/${run.prNumber}/commits?per_page=100`,
         )
       ).some((c) => c.commit.message.includes(cfg.approveCommitText));
-      if (done) {
+      if (done || run.approveClickedAt) {
         throw new Error(
-          'This PR already has an approve commit; clicking Approve again would repeat it. Start a new run.',
+          'Approve was already clicked on this PR (or its commit exists); clicking again would repeat it. Start a new run.',
         );
       }
       // All lookups and waiting go through the API, before the recording starts.
@@ -242,19 +271,29 @@ const steps = [
           const text = comment.getByText(cfg.reportText).first();
           await scrollAnchorTo(page, text, cfg.crop.y + cfg.anchorOffsetY);
           await hold(page, 2);
-          await shoot(page, cfg, shotPath(0), text);
+          await shoot(page, cfg, tmpShotPath(0), text);
           await hold(page, 2);
           await openCheckRunPage(page, cfg, checkRun);
           const approve = await approveButtonOnPage(page, cfg);
-          await shoot(page, cfg, shotPath(1), approve);
+          await shoot(page, cfg, tmpShotPath(1), approve);
           await hold(page, 1.5);
           // Clicking changes the repo: from here on a failure is not retried.
-          take.irreversible();
+          assertOnCheckRun(page, cfg, checkRun);
+          await take.irreversible();
           await approve.click();
           await hold(page, 3);
         },
-        { attempts: cfg.takeAttempts, debugDir },
+        {
+          attempts: cfg.takeAttempts,
+          debugDir,
+          // Saved before the click, so a resumed run knows Approve may have been clicked.
+          onIrreversible: async () => {
+            run.approveClickedAt = new Date().toISOString();
+            await saveRun();
+          },
+        },
       );
+      await publishShots(0, 1);
     },
   },
   {
@@ -281,19 +320,19 @@ const steps = [
   {
     name: 'record-comment',
     kind: 'browser',
-    about: `takes 2 and 3: Commits tab and the comment "${defaults.approveCommand}" typed and submitted; then, after the API shows the reactions, the page with them (screenshot 3)`,
+    about: `take 2: Commits tab, then the comment "${defaults.approveCommand}" typed and posted (no wait for the reactions)`,
     async run() {
       await assertRunPr();
       if (
-        await github.findCommentByBody(cfg, run.prNumber, cfg.approveCommand)
+        run.commentSubmittedAt ||
+        (await github.findCommentByBody(cfg, run.prNumber, cfg.approveCommand))
       ) {
         throw new Error(
-          'The approve comment is already on this PR; posting it again would repeat it. Start a new run.',
+          'The approve comment is already on this PR (or was submitted); posting it again would repeat it. Start a new run.',
         );
       }
-      const b = await launch();
       await recordTake(
-        b,
+        await launch(),
         cfg,
         clipPath(2),
         'comment-typed',
@@ -306,6 +345,7 @@ const steps = [
           await page.goto(prUrl(), { waitUntil: 'domcontentloaded' });
           const box = page.getByRole('textbox', { name: /comment/i }).last();
           await box.scrollIntoViewIfNeeded();
+          const before = await page.locator(cfg.selectors.anyComment).count();
           await box.click();
           await box.pressSequentially(cfg.approveCommand, { delay: 70 });
           if ((await box.inputValue()) !== cfg.approveCommand) {
@@ -314,18 +354,34 @@ const steps = [
           await hold(page, 0.8);
           assertOnPr(page);
           // Submitting changes the repo: from here on a failure is not retried.
-          take.irreversible();
+          await take.irreversible();
           // Submits the focused box, so no other "Comment" button can be hit.
           await box.press('ControlOrMeta+Enter');
-          // The take ends when the page shows the posted comment (the request is done by then).
-          await page
-            .getByText(cfg.approveCommand, { exact: true })
-            .last()
-            .waitFor({ state: 'visible' });
+          // The take ends when the page shows one more comment than before, so the request is done.
+          await page.waitForFunction(
+            ([selector, n]) => document.querySelectorAll(selector).length > n,
+            [cfg.selectors.anyComment, before],
+            { timeout: 20_000 },
+          );
           await hold(page, 1.5);
         },
-        { attempts: cfg.takeAttempts, debugDir },
+        {
+          attempts: cfg.takeAttempts,
+          debugDir,
+          onIrreversible: async () => {
+            run.commentSubmittedAt = new Date().toISOString();
+            await saveRun();
+          },
+        },
       );
+    },
+  },
+  {
+    name: 'record-reactions',
+    kind: 'browser',
+    about: `wait (API only) for the 🚀 reaction on the approve comment, then take 3: the page loaded again with the reaction there (screenshot 3)`,
+    async run() {
+      await assertRunPr();
       // The reactions arrive after about 5 s and 20 s. They are awaited through the API, outside any recording.
       const mine = await github.poll(
         'your comment to appear',
@@ -339,7 +395,7 @@ const steps = [
         cfg.timeoutsMs.reaction,
       );
       await recordTake(
-        b,
+        await launch(),
         cfg,
         clipPath(3),
         'reactions',
@@ -354,13 +410,14 @@ const steps = [
           await shoot(
             page,
             cfg,
-            shotPath(2),
+            tmpShotPath(2),
             comment.getByText(cfg.approveCommand, { exact: true }).first(),
           );
           await hold(page, 2.5);
         },
         { attempts: cfg.takeAttempts, debugDir },
       );
+      await publishShots(2);
     },
   },
   {
@@ -409,11 +466,12 @@ const steps = [
           const passed = comment.getByText(cfg.passedText).first();
           await scrollAnchorTo(page, passed, cfg.crop.y + cfg.anchorOffsetY);
           await hold(page, 1);
-          await shoot(page, cfg, shotPath(3), passed);
+          await shoot(page, cfg, tmpShotPath(3), passed);
           await hold(page, 2.5);
         },
         { attempts: cfg.takeAttempts, debugDir },
       );
+      await publishShots(3);
     },
   },
   {
@@ -597,6 +655,7 @@ async function main() {
           console.log(`  cleanup failed: ${e.message}. Run with --cleanup.`),
       );
     }
+    await browser?.close().catch(() => {});
     process.exit(130);
   };
   process.once('SIGINT', onSignal('SIGINT'));
@@ -637,4 +696,4 @@ main()
     );
     process.exitCode = error instanceof UsageError ? 2 : 1;
   })
-  .finally(() => browser?.close());
+  .finally(() => browser?.close().catch(() => {}));

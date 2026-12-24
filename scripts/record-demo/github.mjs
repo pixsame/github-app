@@ -150,7 +150,10 @@ const comments = (cfg, n) =>
 /** The newest comment of the bot (by login) whose body contains `text`, or undefined. One read, no waiting. */
 export async function findBotComment(cfg, n, text) {
   return (await comments(cfg, n)).findLast(
-    (c) => c.user?.login === cfg.botLogin && c.body.includes(text),
+    (c) =>
+      c.user?.login === cfg.botLogin &&
+      c.user.type === 'Bot' &&
+      c.body.includes(text),
   );
 }
 
@@ -186,7 +189,7 @@ export function pickCheckRun(cfg, runs, sha) {
   return matches[0] ?? null;
 }
 
-/** Waits for the check run to exist (read through the API, no browser) and returns it with its page URL. */
+/** Waits for the check run to exist and be completed (read through the API, no browser) and returns it with its page URL. */
 export async function waitForCheckRun(cfg, sha, timeoutMs) {
   let seen = [];
   const found = await poll(
@@ -194,7 +197,9 @@ export async function waitForCheckRun(cfg, sha, timeoutMs) {
     async () => {
       const runs = await listAppCheckRuns(cfg, sha);
       seen = runs.map((r) => r.name);
-      return pickCheckRun(cfg, runs, sha);
+      const run = pickCheckRun(cfg, runs, sha);
+      // The Approve action is shown on a finished check run, so wait for it to finish.
+      return run?.status === 'completed' ? run : null;
     },
     { timeoutMs },
   ).catch((error) => {

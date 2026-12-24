@@ -173,7 +173,7 @@ export async function recordTake(
   dest,
   name,
   fn,
-  { attempts = 1, debugDir } = {},
+  { attempts = 1, debugDir, onIrreversible } = {},
 ) {
   const videoDir = path.join(cfg.tmpDir, 'video');
   let tries = 0;
@@ -181,42 +181,54 @@ export async function recordTake(
     tries++;
     const take = {
       changed: false,
-      irreversible() {
+      /** Call (and await) right before a click or submit that changes the repo; a failure after it is not retried. */
+      async irreversible() {
         this.changed = true;
+        await onIrreversible?.();
       },
     };
     const context = await newContext(browser, cfg, { videoDir });
-    const page = await context.newPage();
-    const video = page.video();
+    context.setDefaultTimeout(cfg.takeWaitMs);
+    let video;
     try {
-      await fn(page, take);
-    } catch (error) {
-      const final = take.changed || tries >= attempts;
-      const saved = final ? await saveDebug(page, name, debugDir) : '';
-      await context.close().catch(() => {});
-      await video.delete().catch(() => {});
-      if (!final) {
+      const page = await context.newPage();
+      video = page.video();
+      try {
+        await fn(page, take);
+      } catch (error) {
+        const final = take.changed || tries >= attempts;
+        const saved = final ? await saveDebug(page, name, debugDir) : '';
+        if (final) {
+          const why = take.changed
+            ? 'it had already clicked or submitted, so it is not retried'
+            : `after ${tries} attempt(s)`;
+          throw new Error(
+            `Take "${name}" failed (${why}): ${firstLine(error)}.${saved}`,
+            { cause: error },
+          );
+        }
         console.log(
           `  ${name}: attempt ${tries} failed (${firstLine(error)}); that take is discarded, recording it again`,
         );
-        await sleep(2000 * tries);
-        continue;
+        throw new RetryTake();
       }
-      const why = take.changed
-        ? 'it had already clicked or submitted, so it is not retried'
-        : `after ${tries} attempt(s)`;
-      throw new Error(
-        `Take "${name}" failed (${why}): ${firstLine(error)}.${saved}`,
-        { cause: error },
-      );
+      await context.close();
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await video.saveAs(dest);
+      return dest;
+    } catch (error) {
+      if (!(error instanceof RetryTake)) {
+        throw error;
+      }
+    } finally {
+      await context.close().catch(() => {});
+      await video?.delete().catch(() => {});
     }
-    await context.close();
-    await fs.mkdir(path.dirname(dest), { recursive: true });
-    await video.saveAs(dest);
-    await video.delete().catch(() => {});
-    return dest;
+    await sleep(2000 * tries);
   }
 }
+
+class RetryTake extends Error {}
 
 /**
  * The container of the bot comment with REST id `commentId`, once it shows on the page. Fails with a clear
@@ -240,14 +252,23 @@ export async function botCommentOnPage(page, cfg, commentId) {
   return container;
 }
 
+/** Throws unless the browser is on github.com, in this repo, on the page of this check run. */
+export function assertOnCheckRun(page, cfg, checkRun) {
+  const url = page.url();
+  if (
+    !url.startsWith(`https://github.com/${cfg.repo}/`) ||
+    !cfg.selectors.checkRunUrl(checkRun.id).test(url)
+  ) {
+    throw new Error(
+      `Expected the page of check run ${checkRun.id} in ${cfg.repo} but the browser is at ${url}.`,
+    );
+  }
+}
+
 /** Opens the check run page and checks that the browser ended on that check run. */
 export async function openCheckRunPage(page, cfg, checkRun) {
   await page.goto(checkRun.pageUrl, { waitUntil: 'domcontentloaded' });
-  if (!cfg.selectors.checkRunUrl(checkRun.id).test(page.url())) {
-    throw new Error(
-      `Opened the page of check run ${checkRun.id} but the browser is at ${page.url()}.`,
-    );
-  }
+  assertOnCheckRun(page, cfg, checkRun);
   const heading = page
     .locator(cfg.selectors.checkRunMain)
     .getByText(cfg.selectors.checkRunTitle(cfg.checkName))
@@ -261,7 +282,7 @@ export async function openCheckRunPage(page, cfg, checkRun) {
 
 /**
  * The one Approve button inside the check run page's main content. Fails when there is none or more than one.
- * Nothing outside that landmark (header, sidebar, other check runs) can match.
+ * Elements outside that landmark (the global header, for one) cannot match; GitHub may put a sidebar inside it, so the count must be exactly one.
  */
 export async function approveButtonOnPage(page, cfg) {
   const main = page.locator(cfg.selectors.checkRunMain);
@@ -317,7 +338,7 @@ export async function scrollAnchorTo(page, anchor, y) {
 }
 
 /** Waits until every visible image has loaded (thumbnails of the report). */
-export const imagesLoaded = (page, box) =>
+export const imagesLoaded = (page, box, timeout) =>
   page.waitForFunction(
     (b) =>
       [...document.images]
@@ -333,7 +354,7 @@ export const imagesLoaded = (page, box) =>
         })
         .every((i) => i.complete && i.naturalWidth > 0),
     box,
-    { timeout: 30_000 },
+    { timeout },
   );
 
 /**
@@ -342,7 +363,7 @@ export const imagesLoaded = (page, box) =>
  */
 export async function shoot(page, cfg, file, anchor) {
   await scrollAnchorTo(page, anchor, cfg.crop.y + cfg.anchorOffsetY);
-  await imagesLoaded(page, cfg.crop);
+  await imagesLoaded(page, cfg.crop, cfg.takeWaitMs);
   const emails = await page.evaluate(
     () =>
       (

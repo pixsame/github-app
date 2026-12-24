@@ -26,7 +26,8 @@ const oneLine = (text) => String(text).split('\n')[0].replace(/\.?$/, '.');
  * Parses `--crop x,y,width,height` (CSS pixels, non-negative numbers, width and height above zero, the box
  * inside the viewport). Throws a UsageError that says what is wrong.
  */
-export function parseCrop(text, viewport) {
+export function parseCrop(text, cfg) {
+  const viewport = cfg.viewport;
   const parts = text.split(',').map((p) => p.trim());
   if (parts.length !== 4 || parts.some((p) => p === '')) {
     throw new UsageError(
@@ -34,7 +35,10 @@ export function parseCrop(text, viewport) {
     );
   }
   const [x, y, width, height] = parts.map(Number);
-  if (![x, y, width, height].every(Number.isFinite)) {
+  if (
+    parts.some((p) => !/^\d+$/.test(p.replace(/^-/, ''))) ||
+    ![x, y, width, height].every(Number.isFinite)
+  ) {
     throw new UsageError(
       `--crop values must be numbers; got "${text}". Example: 64,80,1152,700.`,
     );
@@ -50,6 +54,16 @@ export function parseCrop(text, viewport) {
   if (x + width > viewport.width || y + height > viewport.height) {
     throw new UsageError(
       `--crop ${text} does not fit the ${viewport.width}x${viewport.height} viewport (x+width <= ${viewport.width}, y+height <= ${viewport.height}).`,
+    );
+  }
+  if (width * cfg.deviceScaleFactor < 1200) {
+    throw new UsageError(
+      `--crop width ${width} gives a ${width * cfg.deviceScaleFactor} px wide screenshot at scale ${cfg.deviceScaleFactor}; the listing needs at least 1200 px.`,
+    );
+  }
+  if (height <= cfg.anchorOffsetY) {
+    throw new UsageError(
+      `--crop height ${height} must be above anchorOffsetY (${cfg.anchorOffsetY}), the place of the anchor text in the box.`,
     );
   }
   return { x, y, width, height };
@@ -96,7 +110,9 @@ export function parseOptions(argv, defaults, stepNames) {
       '--cleanup runs the cleanup step alone; do not combine it with --step or --from-step.',
     );
   }
-  const modes = ['login', 'cleanup', 'media-selftest'].filter((m) => flags[m]);
+  const modes = ['login', 'cleanup', 'media-selftest', 'dry-run'].filter(
+    (m) => flags[m],
+  );
   if (modes.length > 1) {
     throw new UsageError(`--${modes.join(' and --')} cannot be combined.`);
   }
@@ -115,7 +131,7 @@ export function parseOptions(argv, defaults, stepNames) {
     cfg.outDir = path.resolve(flags.out);
   }
   if (flags.crop !== undefined) {
-    cfg.crop = parseCrop(flags.crop, cfg.viewport);
+    cfg.crop = parseCrop(flags.crop, cfg);
   }
   if (flags['media-selftest'] !== undefined) {
     let url;

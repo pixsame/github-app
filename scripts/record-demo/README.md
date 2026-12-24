@@ -15,9 +15,9 @@ Run for real, against `pixsame/github-app-e2e-test` (read-only calls, plus one t
 
 Not run against real GitHub:
 
-- every step of kind `browser` (`record-review`, `record-comment`, `record-passed`) and `--login`, because they need a signed-in session. So nobody has seen the Approve button on the check run page of the test repo, the title and the reaction buttons on those pages, the comment box, or the crop box and `anchorOffsetY` (guesses);
+- every step of kind `browser` (`record-review`, `record-comment`, `record-reactions`, `record-passed`) and `--login`, because they need a signed-in session. So nobody has seen the Approve button on the check run page of the test repo, the title and the reaction buttons on those pages, the comment box, or the crop box and `anchorOffsetY` (guesses);
 - the `prepare` step's session check and permission lookup;
-- the script's own sequence of two approvals (button first, then the comment, with a commit and a CI run after each), and the clean-up after a failed step or Ctrl-C.
+- the script's own sequence of two approvals (button first, then the comment, with a commit and a CI run after each), and the clean-up after a failed step or Ctrl-C. The Ctrl-C path changed in this version (Playwright's own signal handlers are switched off so the script can close the PR first) and has not been tried;
 
 What is a guess in the new locators: that the check run page `https://github.com/<repo>/runs/<id>` of the App's check runs shows the Approve action as a button inside `main` and shows the title as "<app name> / <check name>" (the second one was seen on a public check run of another App, not on ours); that reaction buttons have "rocket" in their accessible name; that the comment markup of the repo's page is the same as on the public pull request that was checked. All selector pieces are in `config.mjs` under `selectors`.
 
@@ -58,7 +58,7 @@ node scripts/record-demo/record-demo.mjs               # the whole flow
 pnpm demo:record                                       # same, from the repo root
 ```
 
-Steps, in order: `prepare`, `create-pr`, `wait-report`, `record-review`, `wait-approve-commit`, `record-comment`, `wait-ci`, `record-passed`, `build-media`, `cleanup`.
+Steps, in order: `prepare`, `create-pr`, `wait-report`, `record-review`, `wait-approve-commit`, `record-comment`, `record-reactions`, `wait-ci`, `record-passed`, `build-media`, `cleanup`.
 
 | Option                 | Effect                                                                                        |
 | ---------------------- | --------------------------------------------------------------------------------------------- |
@@ -75,29 +75,29 @@ Steps, in order: `prepare`, `create-pr`, `wait-report`, `record-review`, `wait-a
 
 Settings (viewport 1280 x 800, device scale factor 2, light theme, crop box, GIF width, fps and colours, timeouts, texts to wait for) are in `config.mjs`.
 
-Every mode except `--dry-run`, `--login` and `--media-selftest` first checks the repo name, the session file location and prints the accounts. `run.json` is checked against the repo and the branch name format before it is used. On a failure or Ctrl-C the script closes the PR and deletes the branch, unless you pass `--keep` or `--step`. Re-running `record-review` or `record-comment` on a PR that already has the approve commit or the comment is refused. It only writes to branches named `demo-recording/...` and refuses to close a merged PR or one from another branch. It never touches the default branch, never merges, and never changes settings, secrets or workflows.
+Every mode except `--dry-run`, `--login` and `--media-selftest` first checks the repo name, the session file location and prints the accounts. `run.json` is checked against the repo and the branch name format before it is used. On a failure or Ctrl-C the script closes the PR and deletes the branch, unless you pass `--keep` or `--step` (the Ctrl-C part is untested). Re-running `record-review` or `record-comment` on a PR that already has the approve commit or the comment is refused. It only writes to branches named `demo-recording/...` and refuses to close a merged PR or one from another branch. It never touches the default branch, never merges, and never changes settings, secrets or workflows.
 
-Options are checked before anything is contacted or written. A mistake (a bad `--crop`, an unknown step or option, `--step` with `--from-step`, an empty value, a `--repo` that is not OWNER/NAME) prints one line and exits with code 2, with no stack trace. Other failures print their message and exit with code 1.
+Options are checked before anything is contacted or written. A mistake (a bad `--crop`, an unknown step or option, `--step` with `--from-step`, an empty value, a `--repo` that is not OWNER/NAME) prints one line and exits with code 2, with no stack trace. Other failures print their message and exit with code 1 (Ctrl-C: 130); an ffmpeg failure prints several lines.
 
 ## How the recording is made
 
-The video shows a clean take of each part, and no waiting. The script separates the two:
+The video should show a clean take of each part, without the API-side waiting. A page that loads slowly is still on screen if it loads within the limit (`takeWaitMs`, 8 s per element or image); a slower one fails the take, and the take is recorded again. The script separates waiting from showing:
 
-- **Waiting and looking things up use the API.** The bot comment, the check run, the approve commits, the CI runs, the new comment and its reactions are all read with `gh api`. The check run is found by name (`pixsame: hero_#0`) and app slug (`pixsame`) among the check runs of the PR's head commit; its page URL comes from `html_url` and must be `https://github.com/<repo>/runs/<id>`. The bot comment is found by its login and text; its REST id is the id of its container on the page.
-- **A take is one recording context.** Each part the viewer should see is a "take" in a fresh browser context with video on. If a take fails before it changed anything on the repo (a page that loads slowly, a missing element), its video is deleted and the take is recorded again in a new context, up to three times (`takeAttempts` in `config.mjs`). So a retry never appears in the clip. The take that clicks Approve or submits the comment marks that point; after it, a failure is not retried (it would repeat the action), the script stops and cleans up.
-- **The reaction wait is cut out.** The `/pixsame approve` comment gets 👀 after about 5 s and 🚀 after about 20 s. Take 2 ends when the page shows the posted comment. The script then waits for the 🚀 through the API, with no browser recording. Take 3 loads the page again, with the reaction already there. In the GIF the viewer sees the comment typed and posted, then a cut to the same comment with the rocket on it.
+- **Waiting and looking things up use the API.** The bot comment, the check run, the approve commits, the CI runs, the new comment and its reactions are all read with `gh api`. The check run is found by name (`pixsame: hero_#0`) and app slug (`pixsame`) among the check runs of the PR's head commit, and the script waits until it is completed. The API lists the latest run of each name, so when a name has been re-run, that latest one is used; the script fails when two with that name still come back. Its page URL comes from `html_url` and must be `https://github.com/<repo>/runs/<id>`. The bot comment is found by its login and text; its REST id is the id of its container on the page.
+- **A take is one recording context.** Each part the viewer should see is a "take" in a fresh browser context with video on. If a take fails before it changed anything on the repo (a page that loads slowly, a missing element), its video is deleted and the take is recorded again in a new context, up to three times (`takeAttempts` in `config.mjs`). So a retry never appears in the clip. The take that clicks Approve or submits the comment marks that point, and the run saves it in `run.json` first. After it, a failure is not retried (it would repeat the action), the script stops and cleans up, and a later `record-review` or `record-comment` on that run refuses to repeat the action. Screenshots are written to `tmp/record-demo/shots/` inside a take and copied to `docs/demo/` only when the take succeeded.
+- **The reaction wait is cut out.** The `/pixsame approve` comment gets 👀 after about 5 s and 🚀 after about 20 s. Take 2 ends when the page shows one more comment than before it submitted. The next step, `record-reactions`, waits for the 🚀 through the API, with no browser recording. Take 3 loads the page again, with the reaction already there. In the GIF the viewer sees the comment typed and posted, then a cut to the same comment with the rocket on it.
 
 Takes, in order:
 
 1. `review`: the bot comment with the failed screenshots (screenshot 1), the check run page (screenshot 2), a click on Approve.
 2. `comment-typed`: the Commits tab with the approve commit, the PR page, `/pixsame approve` typed and posted.
-3. `reactions`: the PR page loaded again, the comment with its reactions (screenshot 3).
+3. `reactions` (its own step, so a locator problem there can be fixed and the step run again with `--step record-reactions`): the PR page loaded again, the comment with its reactions (screenshot 3).
 4. `passed`: the PR page loaded again, the bot comment that says "4 passed" (screenshot 4).
 
 Page checks scope to what the API found:
 
-- **Approve button.** The script opens the check run page directly, checks the URL (`/runs/<id>`) and the title "<app> / <check name>" in the `main` landmark, and clicks Approve only inside `main`. It fails, with the debug files when `--debug` is set, when there is no such button or more than one.
-- **Bot comment text.** "need a look" and "4 passed" are looked up inside the comment container `#issuecomment-<id>` and only when that container has an author link to `/apps/pixsame`. On the public pull requests that were checked, a bot comment is `a.author` with `href="/apps/<slug>"` inside a `div` with `id="issuecomment-<REST id>"`; the same id is in the comment's `html_url` fragment.
+- **Approve button.** The script opens the check run page directly, checks the URL (`/runs/<id>`) and the title "<app> / <check name>" in the `main` landmark, and clicks Approve only inside `main`, after checking the URL again right before the click. It fails, with the debug files when `--debug` is set, when there is no such button or more than one.
+- **Bot comment text.** "need a look" and "4 passed" are looked up inside the comment container `#issuecomment-<id>` and only when that container has an author link (`a.author`) to `/apps/pixsame`. On the API side the comment must come from the login `pixsame[bot]` with user type `Bot`. On the public pull requests that were checked, a bot comment is `a.author` with `href="/apps/<slug>"` inside a `div` with `id="issuecomment-<REST id>"`; the same id is in the comment's `html_url` fragment.
 
 The check run page replaces the PR's Checks tab that earlier versions used. It is a different page: it shows the check run alone, with the Approve button if GitHub renders the App's action there. Nobody has seen that on the test repo yet.
 
@@ -115,7 +115,7 @@ Test numbers from a worst-case page (25 s of non-stop scrolling, full-frame chan
 
 ## Re-record
 
-Run the whole flow again. It starts from a fresh branch each time and cleans up at the end. Clicking Approve changes the PR, so a clip cannot be re-recorded on the same PR. To rebuild the GIF from the clips already in `tmp/record-demo/clips/` with a new crop or settings, run `--step build-media`.
+Run the whole flow again. It starts from a fresh branch each time and cleans up at the end. Clicking Approve and posting the comment change the PR, so take 1 and take 2 cannot be re-recorded on the same PR; take 3 and take 4 can (`--step record-reactions`, `--step record-passed`). To rebuild the GIF from the clips already in `tmp/record-demo/clips/` with a new crop or settings, run `--step build-media`.
 
 ## Safety checklist
 
