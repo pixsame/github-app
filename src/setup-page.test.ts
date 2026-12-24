@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { renderError, renderPage, renderSuccess } from './setup-page.js';
+import { readFileSync } from 'node:fs';
+import {
+  newFileUrl,
+  renderError,
+  renderPage,
+  renderSuccess,
+  WORKFLOWS,
+} from './setup-page.js';
 
 describe('setup pages', () => {
   it('escapes every value that comes from GitHub', () => {
@@ -39,5 +46,26 @@ describe('setup pages', () => {
     expect(html).toContain('Setup did not complete');
     expect(html).toContain('Nope &lt;b&gt;');
     expect(html).toContain('https://host.example/setup');
+  });
+
+  it('builds the new-file link with the workflow in the query', () => {
+    const url = newFileUrl({ fullName: 'acme/web', branch: 'main' }, 'cypress');
+    expect(
+      url.startsWith(
+        'https://github.com/acme/web/new/main?filename=.github/workflows/visual-regression.yml&value=',
+      ),
+    ).toBe(true);
+    const value = new URL(url).searchParams.get('value');
+    expect(value).toBe(WORKFLOWS.cypress);
+    expect(url.length).toBeLessThan(4000);
+  });
+
+  it('keeps the workflows in step with the docs when the docs are next to it', () => {
+    const path = process.env.PIXSAME_DOCS_WORKFLOW;
+    if (!path) return;
+    const md = readFileSync(path, 'utf8');
+    const blocks = [...md.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1]);
+    expect(blocks).toContain(WORKFLOWS.cypress);
+    expect(blocks).toContain(WORKFLOWS.playwright);
   });
 });

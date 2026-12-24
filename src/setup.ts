@@ -1,7 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { clientKeyFor, createRateLimiter } from './images.js';
-import { escapeHtml, renderError, renderSuccess } from './setup-page.js';
+import {
+  escapeHtml,
+  renderError,
+  renderSuccess,
+  type SetupRepo,
+} from './setup-page.js';
 
 export { escapeHtml };
 
@@ -12,6 +17,9 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const COOKIE_NAME = 'pixsame_setup';
 const COOKIE_MAX_AGE_SECONDS = 600;
 const MAX_INSTALLATION_PAGES = 10;
+const MAX_SETUP_REPOS = 10;
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+const BRANCH_NAME = /^[\w./-]{1,200}$/;
 
 const SETUP_ROUTE = /^\/setup\/?$/;
 const DIGITS = /^\d{1,19}$/;
@@ -70,6 +78,8 @@ type SetupResult =
       user: Account;
       installation: Installation | null;
       purchases: Purchase[];
+      repos: SetupRepo[];
+      reposTotal: number;
     }
   | { kind: 'error'; status: number; message: string };
 
@@ -182,6 +192,37 @@ export const createSetupHandler = ({
     });
   };
 
+  const listRepos = async (
+    installationId: number,
+    token: string,
+  ): Promise<{ repos: SetupRepo[]; total: number }> => {
+    const res = await apiGet(
+      `/user/installations/${installationId}/repositories?per_page=${MAX_SETUP_REPOS}`,
+      token,
+    ).catch(() => null);
+    if (!res?.ok || !isRecord(res.body)) return { repos: [], total: 0 };
+    const items = Array.isArray(res.body.repositories)
+      ? (res.body.repositories as unknown[])
+      : [];
+    const repos = items.flatMap((item): SetupRepo[] => {
+      if (!isRecord(item)) return [];
+      const fullName = str(item.full_name);
+      const branch = str(item.default_branch);
+      // GitHub names are letters, digits, dots, dashes and underscores: anything else is not put in a link
+      return fullName &&
+        branch &&
+        REPO_NAME.test(fullName) &&
+        BRANCH_NAME.test(branch)
+        ? [{ fullName, branch }]
+        : [];
+    });
+    const total =
+      typeof res.body.total_count === 'number'
+        ? res.body.total_count
+        : repos.length;
+    return { repos: repos.slice(0, MAX_SETUP_REPOS), total };
+  };
+
   const complete = async (
     code: string,
     installationId: string | undefined,
@@ -279,7 +320,11 @@ export const createSetupHandler = ({
               return account && plan ? [{ account, plan }] : [];
             })
           : [];
-      return { kind: 'ok', user, installation, purchases };
+      // the repositories of this installation, for the "add the workflow" links; best effort
+      const { repos, total: reposTotal } = installation
+        ? await listRepos(installation.id, token)
+        : { repos: [], total: 0 };
+      return { kind: 'ok', user, installation, purchases, repos, reposTotal };
     } finally {
       await revoke(token);
     }
@@ -294,6 +339,8 @@ export const createSetupHandler = ({
         account: p.account.login,
       })),
       docsUrl,
+      repos: result.repos,
+      reposTotal: result.reposTotal,
     });
 
   return async (

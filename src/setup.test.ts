@@ -48,6 +48,16 @@ const fakeGitHub = (
 };
 
 const happy = {
+  'GET https://api.github.com/user/installations/777/repositories': {
+    body: {
+      total_count: 12,
+      repositories: [
+        { full_name: 'acme/web', default_branch: 'main' },
+        { full_name: 'acme/odd name', default_branch: 'main' },
+        { full_name: 'acme/api', default_branch: 'release/1.x' },
+      ],
+    },
+  },
   'POST https://github.com/login/oauth/access_token': {
     body: { access_token: 'ghu_SECRETTOKEN' },
   },
@@ -202,6 +212,12 @@ describe('GET /setup', () => {
     expect(html).toContain('upload-artifact');
     expect(html).toContain('.github/pixsame.yml');
     expect(html).toContain('optional');
+    expect(html).toContain(
+      'href="https://github.com/acme/web/new/main?filename=.github/workflows/visual-regression.yml&amp;value=name%3A%20visual%0A',
+    );
+    expect(html).toContain('/acme/api/new/release/1.x?filename=');
+    expect(html).not.toContain('odd name');
+    expect(html).toContain('Showing 2 of 12 repositories.');
     expect(html).toContain('href="https://docs.example.test/g"');
     expect(res.headers.get('content-security-policy')).toBe(
       "default-src 'none'; style-src 'unsafe-inline'",

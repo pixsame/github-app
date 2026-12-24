@@ -34,7 +34,7 @@ ol.steps{margin:0;padding:0;list-style:none;counter-reset:step}
 ol.steps li{position:relative;margin:0 0 12px;padding:0 0 0 40px;color:var(--muted);counter-increment:step}
 ol.steps li::before{content:counter(step);position:absolute;left:0;top:0;width:26px;height:26px;display:grid;place-items:center;border-radius:4px;background:var(--coral);color:var(--on-coral);font:600 13px/1 ui-monospace,'SF Mono',Menlo,monospace}
 .note{margin-top:20px;padding-top:16px;border-top:1px solid var(--hair);font-size:14px}
-.btn{display:inline-block;margin-top:8px;padding:10px 18px;border-radius:4px;background:var(--coral);color:var(--on-coral);font-weight:600;text-decoration:none}
+.repos{margin:0 0 12px;padding:0;list-style:none}.repos li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid var(--hair);color:var(--ink);font:14px/1.4 ui-monospace,'SF Mono',Menlo,monospace}.repos li:last-child{border-bottom:1px solid var(--hair)}.repos .links{display:flex;gap:14px}.repos a{font-family:system-ui,sans-serif;font-weight:600}\n.btn{display:inline-block;margin-top:8px;padding:10px 18px;border-radius:4px;background:var(--coral);color:var(--on-coral);font-weight:600;text-decoration:none}
 .btn:hover{filter:brightness(1.06)}
 .btn:focus-visible,a:focus-visible{outline:2px solid var(--coral-text);outline-offset:2px}
 a{color:var(--coral-text)}
@@ -51,7 +51,59 @@ const SIGNET = `<svg viewBox="0 0 64 64" aria-hidden="true"><rect fill="#e0291f"
 export const renderPage = (title: string, chip: string, body: string): string =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body><a class="brand" href="https://pixsame.com" rel="noopener noreferrer">${SIGNET}<span>pixsame</span></a><main><p class="chip">${escapeHtml(chip)}</p><h1>${escapeHtml(title)}</h1>${body}</main><footer>pixsame for GitHub · <a href="https://pixsame.com" rel="noopener noreferrer">pixsame.com</a></footer></body></html>`;
 
+export type SetupRepo = { fullName: string; branch: string };
+
+const WORKFLOW_FILE = '.github/workflows/visual-regression.yml';
+
+const workflow = (setup: string, run: string, paths: string[]): string =>
+  `name: visual
+on: pull_request
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+${setup}      - run: ${run}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-regression
+          path: |
+${paths.map((p) => `            ${p}\n`).join('')}`;
+
+/** Workflow files for the two runners with a plugin; the same as the docs on pixsame.com. */
+export const WORKFLOWS = {
+  playwright: workflow(
+    '      - run: npx playwright install --with-deps\n',
+    'npx playwright test',
+    [
+      'test-results/visual-regression-manifest.*.json',
+      'tests/**/__image_snapshots__/**',
+    ],
+  ),
+  cypress: workflow('', 'npx cypress run', [
+    'cypress/screenshots/visual-regression-manifest.*.json',
+    'cypress/**/__image_snapshots__/**',
+  ]),
+} as const;
+
+/** GitHub's "new file" editor with the name and the content filled in. */
+export const newFileUrl = (
+  repo: SetupRepo,
+  runner: keyof typeof WORKFLOWS,
+): string => {
+  const [owner = '', name = ''] = repo.fullName.split('/');
+  const branch = repo.branch.split('/').map(encodeURIComponent).join('/');
+  return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/new/${branch}?filename=${WORKFLOW_FILE}&value=${encodeURIComponent(WORKFLOWS[runner])}`;
+};
+
 export type SuccessInput = {
+  repos?: SetupRepo[];
+  reposTotal?: number;
   user: string;
   account?: { login: string; type?: string } | null;
   plans: { plan: string; account: string }[];
@@ -68,10 +120,21 @@ export const renderSuccess = (input: SuccessInput): string => {
   const docs = /^https?:\/\//.test(input.docsUrl)
     ? `<a class="btn" href="${escapeHtml(input.docsUrl)}" rel="noopener noreferrer">Read the setup guide</a>`
     : '';
+  const repos = input.repos ?? [];
+  const add = repos.length
+    ? `<h2>Add the workflow</h2><p>Each link opens GitHub's editor with the file filled in. Check it, then commit it. Change the paths if your snapshots are somewhere else.</p><ul class="repos">${repos
+        .map(
+          (r) =>
+            `<li><span>${escapeHtml(r.fullName)}</span><span class="links"><a href="${escapeHtml(newFileUrl(r, 'playwright'))}" rel="noopener noreferrer">Playwright</a><a href="${escapeHtml(newFileUrl(r, 'cypress'))}" rel="noopener noreferrer">Cypress</a></span></li>`,
+        )
+        .join(
+          '',
+        )}</ul>${(input.reposTotal ?? 0) > repos.length ? `<p class="note">Showing ${repos.length} of ${escapeHtml(input.reposTotal)} repositories.</p>` : ''}`
+    : '';
   return renderPage(
     'pixsame is installed',
     'Installation complete',
-    `<p>${who}</p>${plans}<h2>What to do next</h2><ol class="steps"><li>Make your workflow upload the visual regression manifest and the screenshots as an artifact (with <code>actions/upload-artifact</code>, also when the tests fail).</li><li>Open a pull request with a changed screenshot. pixsame comments with the diffs when the run finishes.</li></ol>${docs}<p class="note">A <code>.github/pixsame.yml</code> file is optional. Add one only to change the defaults.</p>`,
+    `<p>${who}</p>${plans}<h2>What to do next</h2><ol class="steps"><li>Make your workflow upload the visual regression manifest and the screenshots as an artifact (with <code>actions/upload-artifact</code>, also when the tests fail).</li><li>Open a pull request with a changed screenshot. pixsame comments with the diffs when the run finishes.</li></ol>${add}${docs}<p class="note">A <code>.github/pixsame.yml</code> file is optional. Add one only to change the defaults.</p>`,
   );
 };
 
