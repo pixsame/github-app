@@ -1,3 +1,10 @@
+# [0.3.0](https://github.com/pixsame/github-app/compare/v0.2.3...v0.3.0) (2026-12-24)
+
+
+### Features
+
+* handle marketplace_purchase events and add a /setup route for the Marketplace setup url ([#20](https://github.com/pixsame/github-app/issues/20)) ([b89e4d8](https://github.com/pixsame/github-app/commit/b89e4d8f998ecfdd849e76936e34a323b0506456))
+
 ## [0.2.3](https://github.com/pixsame/github-app/compare/v0.2.2...v0.2.3) (2026-12-23)
 
 
