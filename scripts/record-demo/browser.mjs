@@ -135,70 +135,161 @@ export async function sessionLogin(browser, cfg) {
   }
 }
 
-/**
- * Runs `fn` up to `attempts` times. On the last failure throws a message naming the step; with `debugDir`
- * it also saves a screenshot and the accessible tree of `getPage()` (these can show names: keep them private).
- */
-export async function runStep(name, fn, { attempts = 3, getPage, debugDir }) {
-  let error;
-  for (let i = 1; i <= attempts; i++) {
-    try {
-      return await fn();
-    } catch (e) {
-      error = e;
-      if (i < attempts) {
-        console.log(
-          `  ${name}: attempt ${i} failed (${firstLine(e)}), retrying`,
-        );
-        await sleep(2000 * i);
-      }
-    }
-  }
-  let saved = '';
-  if (debugDir && getPage?.()) {
-    const base = path.join(debugDir, `${name}-${Date.now()}`);
-    await fs.mkdir(debugDir, { recursive: true });
-    await getPage()
-      .screenshot({ path: `${base}.png` })
-      .catch(() => {});
-    await getPage()
-      .locator('body')
-      .ariaSnapshot()
-      .then((tree) => fs.writeFile(`${base}.aria.yml`, tree))
-      .catch(() => {});
-    saved = ` Debug files: ${base}.png and ${base}.aria.yml (they may show names; do not share them).`;
-  } else if (!debugDir) {
-    saved =
-      ' Run again with --debug to save a screenshot and the accessible tree.';
-  }
-  throw new Error(
-    `Step "${name}" failed after ${attempts} attempt(s): ${firstLine(error)}.${saved}`,
-    { cause: error },
-  );
-}
-
 const firstLine = (e) =>
   String(e.message ?? e)
     .split('\n')[0]
     .replace(/\.+$/, '');
 
-/** Records one clip: `fn(page)` runs in a context with video; the webm is saved to `dest`. */
-export async function recordClip(browser, cfg, dest, fn) {
-  const videoDir = path.join(cfg.tmpDir, 'video');
-  const context = await newContext(browser, cfg, { videoDir });
-  const page = await context.newPage();
-  const video = page.video();
-  try {
-    await fn(page);
-  } catch (error) {
-    await context.close();
-    throw error;
+/** Saves a screenshot and the accessible tree of `page` for a failed take; returns a sentence naming the files. */
+async function saveDebug(page, name, debugDir) {
+  if (!debugDir) {
+    return ' Run again with --debug to save a screenshot and the accessible tree.';
   }
-  await context.close();
-  await fs.mkdir(path.dirname(dest), { recursive: true });
-  await video.saveAs(dest);
-  await video.delete().catch(() => {});
-  return dest;
+  const base = path.join(debugDir, `${name}-${Date.now()}`);
+  await fs.mkdir(debugDir, { recursive: true });
+  await page.screenshot({ path: `${base}.png` }).catch(() => {});
+  await page
+    .locator('body')
+    .ariaSnapshot()
+    .then((tree) => fs.writeFile(`${base}.aria.yml`, tree))
+    .catch(() => {});
+  return ` Debug files: ${base}.png and ${base}.aria.yml (they may show names; do not share them).`;
+}
+
+/**
+ * Records one take, the part of the flow the viewer should see: `fn(page, take)` runs in a fresh context that
+ * records video, and the webm goes to `dest`. Nothing is waited for inside a take except what the viewer would
+ * wait for (a page load); polling is done with the API before or after it.
+ *
+ * When `fn` throws, the take is discarded (the video is deleted) and recorded again in a new context, up to
+ * `attempts` times, so a retry never shows up in the clip. A take that changes the repository must call
+ * `take.irreversible()` right before the click or submit: after that a failure is not retried, because the
+ * change may have happened. The last failure throws a message naming the take, with debug files when `debugDir`
+ * is set (they can show names: keep them private).
+ */
+export async function recordTake(
+  browser,
+  cfg,
+  dest,
+  name,
+  fn,
+  { attempts = 1, debugDir } = {},
+) {
+  const videoDir = path.join(cfg.tmpDir, 'video');
+  let tries = 0;
+  for (;;) {
+    tries++;
+    const take = {
+      changed: false,
+      irreversible() {
+        this.changed = true;
+      },
+    };
+    const context = await newContext(browser, cfg, { videoDir });
+    const page = await context.newPage();
+    const video = page.video();
+    try {
+      await fn(page, take);
+    } catch (error) {
+      const final = take.changed || tries >= attempts;
+      const saved = final ? await saveDebug(page, name, debugDir) : '';
+      await context.close().catch(() => {});
+      await video.delete().catch(() => {});
+      if (!final) {
+        console.log(
+          `  ${name}: attempt ${tries} failed (${firstLine(error)}); that take is discarded, recording it again`,
+        );
+        await sleep(2000 * tries);
+        continue;
+      }
+      const why = take.changed
+        ? 'it had already clicked or submitted, so it is not retried'
+        : `after ${tries} attempt(s)`;
+      throw new Error(
+        `Take "${name}" failed (${why}): ${firstLine(error)}.${saved}`,
+        { cause: error },
+      );
+    }
+    await context.close();
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await video.saveAs(dest);
+    await video.delete().catch(() => {});
+    return dest;
+  }
+}
+
+/**
+ * The container of the bot comment with REST id `commentId`, once it shows on the page. Fails with a clear
+ * message when it does not, or when it was not written by the App (author link `/apps/<slug>` missing).
+ */
+export async function botCommentOnPage(page, cfg, commentId) {
+  const container = page.locator(cfg.selectors.commentContainer(commentId));
+  await container.waitFor({ state: 'visible' }).catch(() => {
+    throw new Error(
+      `Comment ${commentId} (found through the API) is not on the page ${page.url()}.`,
+    );
+  });
+  const author = container.locator(
+    cfg.selectors.commentAuthorLink(cfg.botAppSlug),
+  );
+  if ((await author.count()) < 1) {
+    throw new Error(
+      `Comment ${commentId} on the page has no author link to the ${cfg.botAppSlug} app; not using it.`,
+    );
+  }
+  return container;
+}
+
+/** Opens the check run page and checks that the browser ended on that check run. */
+export async function openCheckRunPage(page, cfg, checkRun) {
+  await page.goto(checkRun.pageUrl, { waitUntil: 'domcontentloaded' });
+  if (!cfg.selectors.checkRunUrl(checkRun.id).test(page.url())) {
+    throw new Error(
+      `Opened the page of check run ${checkRun.id} but the browser is at ${page.url()}.`,
+    );
+  }
+  const heading = page
+    .locator(cfg.selectors.checkRunMain)
+    .getByText(cfg.selectors.checkRunTitle(cfg.checkName))
+    .first();
+  await heading.waitFor({ state: 'visible' }).catch(() => {
+    throw new Error(
+      `The page ${page.url()} does not show the check name "${cfg.checkName}".`,
+    );
+  });
+}
+
+/**
+ * The one Approve button inside the check run page's main content. Fails when there is none or more than one.
+ * Nothing outside that landmark (header, sidebar, other check runs) can match.
+ */
+export async function approveButtonOnPage(page, cfg) {
+  const main = page.locator(cfg.selectors.checkRunMain);
+  const mains = await main.count();
+  if (mains !== 1) {
+    throw new Error(
+      `Expected one "${cfg.selectors.checkRunMain}" landmark on ${page.url()}, found ${mains}.`,
+    );
+  }
+  const buttons = main.getByRole('button', {
+    name: cfg.approveButtonName,
+    exact: true,
+  });
+  await buttons
+    .first()
+    .waitFor({ state: 'visible' })
+    .catch(() => {
+      throw new Error(
+        `No "${cfg.approveButtonName}" button in the main content of ${page.url()}.`,
+      );
+    });
+  const count = await buttons.count();
+  if (count !== 1) {
+    throw new Error(
+      `${count} "${cfg.approveButtonName}" buttons in the main content of ${page.url()}; not guessing which to click.`,
+    );
+  }
+  return buttons;
 }
 
 /** Scrolls in small steps (visible in the video) until `anchor` sits `y` pixels from the top of the viewport. */

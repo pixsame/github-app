@@ -2,13 +2,14 @@
 // Records the Pixsame GitHub App review flow on a throwaway repo. See README.md in this folder.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import {
+  approveButtonOnPage,
   assertStateOutsideRepo,
+  botCommentOnPage,
   login,
-  recordClip,
-  runStep,
+  openCheckRunPage,
+  recordTake,
   scrollAnchorTo,
   sessionLogin,
   shoot,
@@ -22,44 +23,13 @@ import {
   formatBytes,
   pngSize,
 } from './media.mjs';
+import { UsageError, parseOptions } from './options.mjs';
 
-const { values: flags } = parseArgs({
-  options: {
-    login: { type: 'boolean' },
-    'dry-run': { type: 'boolean' },
-    step: { type: 'string' },
-    'from-step': { type: 'string' },
-    keep: { type: 'boolean' },
-    cleanup: { type: 'boolean' },
-    debug: { type: 'boolean' },
-    'media-selftest': { type: 'string' },
-    repo: { type: 'string' },
-    state: { type: 'string' },
-    out: { type: 'string' },
-    crop: { type: 'string' },
-    help: { type: 'boolean', short: 'h' },
-  },
-});
-
-const cfg = { ...defaults };
-if (flags.repo) cfg.repo = flags.repo;
-if (flags.state) cfg.statePath = path.resolve(flags.state);
-if (flags.out) cfg.outDir = path.resolve(flags.out);
-if (flags.crop) {
-  const [x, y, width, height] = flags.crop.split(',').map(Number);
-  const box = { x, y, width, height };
-  if (
-    Object.values(box).some((n) => !Number.isFinite(n) || n < 0) ||
-    x + width > cfg.viewport.width ||
-    y + height > cfg.viewport.height
-  )
-    throw new Error(
-      `--crop needs x,y,width,height inside the ${cfg.viewport.width}x${cfg.viewport.height} viewport`,
-    );
-  cfg.crop = box;
-}
-const debugDir = flags.debug ? path.join(cfg.tmpDir, 'debug') : undefined;
-const runFile = path.join(cfg.tmpDir, 'run.json');
+// Set by main() after the command line is checked, before any step runs.
+let flags = {};
+let cfg = { ...defaults };
+let debugDir;
+const runFile = path.join(defaults.tmpDir, 'run.json');
 const clipPath = (n) => path.join(cfg.tmpDir, 'clips', `clip-${n}.webm`);
 const shotPath = (i) => path.join(cfg.outDir, cfg.screenshots[i].file);
 const hold = (page, seconds) => page.waitForTimeout(seconds * 1000);
@@ -183,7 +153,7 @@ const steps = [
   {
     name: 'create-pr',
     kind: 'api',
-    about: `branch from the default branch with the hero change (${cfg.changePaths.join(', ')}), open the PR`,
+    about: `branch from the default branch with the hero change (${defaults.changePaths.join(', ')}), open the PR`,
     async run() {
       const branch = await github.createDemoBranch(cfg);
       run = {
@@ -204,7 +174,7 @@ const steps = [
   {
     name: 'wait-report',
     kind: 'api',
-    about: `wait for the ${cfg.botLogin} comment saying "${cfg.reportText}"`,
+    about: `wait (API only) for the ${defaults.botLogin} comment saying "${defaults.reportText}" and for the "${defaults.checkName}" check run`,
     async run() {
       await github
         .waitForBotComment(
@@ -225,13 +195,20 @@ const steps = [
             { cause: e },
           );
         });
+      const pr = await github.getPr(cfg, run.prNumber);
+      const checkRun = await github.waitForCheckRun(
+        cfg,
+        pr.head.sha,
+        cfg.timeoutsMs.report,
+      );
+      console.log(`  check run ${checkRun.id}: ${checkRun.pageUrl}`);
     },
   },
   {
     name: 'record-review',
     kind: 'browser',
     about:
-      'clip 1: the report (screenshot 1), the Checks tab (screenshot 2), click Approve',
+      'take 1: the bot comment (screenshot 1), the check run page (screenshot 2), click Approve in its main content',
     async run() {
       await assertRunPr();
       const done = (
@@ -245,57 +222,46 @@ const steps = [
           'This PR already has an approve commit; clicking Approve again would repeat it. Start a new run.',
         );
       }
-      await recordClip(await launch(), cfg, clipPath(1), async (page) => {
-        const go = (name, fn, attempts) =>
-          runStep(name, () => fn(page), {
-            attempts,
-            getPage: () => page,
-            debugDir,
-          });
-        await go('show-report', async (p) => {
-          await p.goto(prUrl(), { waitUntil: 'domcontentloaded' });
-          const report = p.getByText(cfg.reportText).first();
-          await scrollAnchorTo(p, report, cfg.crop.y + cfg.anchorOffsetY);
-          await hold(p, 2);
-          await shoot(p, cfg, shotPath(0), report);
-          await hold(p, 2);
-        });
-        await go('open-checks', async (p) => {
-          await p.goto(`${prUrl()}/checks`, { waitUntil: 'domcontentloaded' });
-          await p
-            .getByRole('link', { name: cfg.checkName })
-            .or(p.getByRole('button', { name: cfg.checkName }))
-            .or(p.getByText(cfg.checkName, { exact: true }))
-            .first()
-            .click();
-          const approve = p
-            .getByRole('button', { name: 'Approve', exact: true })
-            .first();
-          await approve.waitFor({ state: 'visible' });
-          await shoot(p, cfg, shotPath(1), approve);
-          await hold(p, 1.5);
-        });
-        // Clicking changes the repo, so it is tried once only.
-        await runStep(
-          'click-approve',
-          async () => {
-            assertOnPr(page);
-            await page
-              .getByRole('button', { name: 'Approve', exact: true })
-              .first()
-              .click();
-            await hold(page, 3);
-          },
-          { attempts: 1, getPage: () => page, debugDir },
-        );
-      });
+      // All lookups and waiting go through the API, before the recording starts.
+      const pr = await github.getPr(cfg, run.prNumber);
+      const checkRun = await github.waitForCheckRun(cfg, pr.head.sha, 60_000);
+      const report = await github.waitForBotComment(
+        cfg,
+        run.prNumber,
+        cfg.reportText,
+        60_000,
+      );
+      await recordTake(
+        await launch(),
+        cfg,
+        clipPath(1),
+        'review',
+        async (page, take) => {
+          await page.goto(prUrl(), { waitUntil: 'domcontentloaded' });
+          const comment = await botCommentOnPage(page, cfg, report.id);
+          const text = comment.getByText(cfg.reportText).first();
+          await scrollAnchorTo(page, text, cfg.crop.y + cfg.anchorOffsetY);
+          await hold(page, 2);
+          await shoot(page, cfg, shotPath(0), text);
+          await hold(page, 2);
+          await openCheckRunPage(page, cfg, checkRun);
+          const approve = await approveButtonOnPage(page, cfg);
+          await shoot(page, cfg, shotPath(1), approve);
+          await hold(page, 1.5);
+          // Clicking changes the repo: from here on a failure is not retried.
+          take.irreversible();
+          await approve.click();
+          await hold(page, 3);
+        },
+        { attempts: cfg.takeAttempts, debugDir },
+      );
     },
   },
   {
     name: 'wait-approve-commit',
     kind: 'api',
     about:
-      'wait for the approve commit on the PR branch and for its CI run to finish',
+      'wait (API only) for the approve commit on the PR branch and for its CI run to finish',
     async run() {
       const commit = await github.waitForCommit(
         cfg,
@@ -315,7 +281,7 @@ const steps = [
   {
     name: 'record-comment',
     kind: 'browser',
-    about: `clip 2: Commits tab, comment "${cfg.approveCommand}", reactions (screenshot 3)`,
+    about: `takes 2 and 3: Commits tab and the comment "${defaults.approveCommand}" typed and submitted; then, after the API shows the reactions, the page with them (screenshot 3)`,
     async run() {
       await assertRunPr();
       if (
@@ -325,76 +291,82 @@ const steps = [
           'The approve comment is already on this PR; posting it again would repeat it. Start a new run.',
         );
       }
-      await recordClip(await launch(), cfg, clipPath(2), async (page) => {
-        const go = (name, fn, attempts) =>
-          runStep(name, () => fn(page), {
-            attempts,
-            getPage: () => page,
-            debugDir,
+      const b = await launch();
+      await recordTake(
+        b,
+        cfg,
+        clipPath(2),
+        'comment-typed',
+        async (page, take) => {
+          await page.goto(`${prUrl()}/commits`, {
+            waitUntil: 'domcontentloaded',
           });
-        await go('show-commits', async (p) => {
-          await p.goto(`${prUrl()}/commits`, { waitUntil: 'domcontentloaded' });
-          await p.getByText(cfg.approveCommitText).first().waitFor();
-          await hold(p, 2.5);
-        });
-        await go('open-conversation', async (p) => {
-          await p.goto(prUrl(), { waitUntil: 'domcontentloaded' });
-          await p
-            .getByRole('textbox', { name: /comment/i })
+          await page.getByText(cfg.approveCommitText).first().waitFor();
+          await hold(page, 2.5);
+          await page.goto(prUrl(), { waitUntil: 'domcontentloaded' });
+          const box = page.getByRole('textbox', { name: /comment/i }).last();
+          await box.scrollIntoViewIfNeeded();
+          await box.click();
+          await box.pressSequentially(cfg.approveCommand, { delay: 70 });
+          if ((await box.inputValue()) !== cfg.approveCommand) {
+            throw new Error('The comment box does not hold the command text.');
+          }
+          await hold(page, 0.8);
+          assertOnPr(page);
+          // Submitting changes the repo: from here on a failure is not retried.
+          take.irreversible();
+          // Submits the focused box, so no other "Comment" button can be hit.
+          await box.press('ControlOrMeta+Enter');
+          // The take ends when the page shows the posted comment (the request is done by then).
+          await page
+            .getByText(cfg.approveCommand, { exact: true })
             .last()
-            .waitFor();
-        });
-        await runStep(
-          'type-comment',
-          async () => {
-            const box = page.getByRole('textbox', { name: /comment/i }).last();
-            await box.scrollIntoViewIfNeeded();
-            await box.click();
-            await box.pressSequentially(cfg.approveCommand, { delay: 70 });
-            if ((await box.inputValue()) !== cfg.approveCommand) {
-              throw new Error(
-                'The comment box does not hold the command text.',
-              );
-            }
-            await hold(page, 0.8);
-            assertOnPr(page);
-            // Submits the focused box, so no other "Comment" button can be hit.
-            await box.press('ControlOrMeta+Enter');
-          },
-          { attempts: 1, getPage: () => page, debugDir },
-        );
-        const mine = await github.poll(
-          'your comment to appear',
-          () => github.findCommentByBody(cfg, run.prNumber, cfg.approveCommand),
-          { timeoutMs: 30_000, everyMs: 2000 },
-        );
-        await github.waitForReaction(
-          cfg,
-          mine.id,
-          'rocket',
-          cfg.timeoutsMs.reaction,
-        );
-        await go('show-reactions', async (p) => {
-          await p.reload({ waitUntil: 'domcontentloaded' });
-          await p
+            .waitFor({ state: 'visible' });
+          await hold(page, 1.5);
+        },
+        { attempts: cfg.takeAttempts, debugDir },
+      );
+      // The reactions arrive after about 5 s and 20 s. They are awaited through the API, outside any recording.
+      const mine = await github.poll(
+        'your comment to appear',
+        () => github.findCommentByBody(cfg, run.prNumber, cfg.approveCommand),
+        { timeoutMs: 30_000, everyMs: 2000 },
+      );
+      await github.waitForReaction(
+        cfg,
+        mine.id,
+        'rocket',
+        cfg.timeoutsMs.reaction,
+      );
+      await recordTake(
+        b,
+        cfg,
+        clipPath(3),
+        'reactions',
+        async (page) => {
+          await page.goto(prUrl(), { waitUntil: 'domcontentloaded' });
+          const comment = page.locator(cfg.selectors.commentContainer(mine.id));
+          await comment.waitFor({ state: 'visible' });
+          await comment
             .getByRole('button', { name: /rocket/i })
             .first()
             .waitFor();
           await shoot(
-            p,
+            page,
             cfg,
             shotPath(2),
-            p.getByText(cfg.approveCommand, { exact: true }).last(),
+            comment.getByText(cfg.approveCommand, { exact: true }).first(),
           );
-          await hold(p, 2.5);
-        });
-      });
+          await hold(page, 2.5);
+        },
+        { attempts: cfg.takeAttempts, debugDir },
+      );
     },
   },
   {
     name: 'wait-ci',
     kind: 'api',
-    about: `wait for the second approve commit, its CI run and the bot comment to say "${cfg.passedText}"`,
+    about: `wait (API only) for the second approve commit, its CI run and the bot comment to say "${defaults.passedText}"`,
     async run() {
       const commit = await github.waitForCommit(
         cfg,
@@ -417,23 +389,31 @@ const steps = [
   {
     name: 'record-passed',
     kind: 'browser',
-    about: `clip 3: reload, the comment says "${cfg.passedText}" (screenshot 4)`,
+    about: `take 4: reload, the bot comment says "${defaults.passedText}" (screenshot 4)`,
     async run() {
       await assertRunPr();
-      await recordClip(await launch(), cfg, clipPath(3), async (page) => {
-        await runStep(
-          'show-passed',
-          async () => {
-            await page.goto(prUrl(), { waitUntil: 'domcontentloaded' });
-            const passed = page.getByText(cfg.passedText).first();
-            await scrollAnchorTo(page, passed, cfg.crop.y + cfg.anchorOffsetY);
-            await hold(page, 1);
-            await shoot(page, cfg, shotPath(3), passed);
-            await hold(page, 2.5);
-          },
-          { getPage: () => page, debugDir },
-        );
-      });
+      const report = await github.waitForBotComment(
+        cfg,
+        run.prNumber,
+        cfg.passedText,
+        60_000,
+      );
+      await recordTake(
+        await launch(),
+        cfg,
+        clipPath(4),
+        'passed',
+        async (page) => {
+          await page.goto(prUrl(), { waitUntil: 'domcontentloaded' });
+          const comment = await botCommentOnPage(page, cfg, report.id);
+          const passed = comment.getByText(cfg.passedText).first();
+          await scrollAnchorTo(page, passed, cfg.crop.y + cfg.anchorOffsetY);
+          await hold(page, 1);
+          await shoot(page, cfg, shotPath(3), passed);
+          await hold(page, 2.5);
+        },
+        { attempts: cfg.takeAttempts, debugDir },
+      );
     },
   },
   {
@@ -443,7 +423,7 @@ const steps = [
       'join the clips, crop to the box, write demo.gif and demo.mp4, check the screenshot sizes, write captions.md',
     async run() {
       await checkFfmpeg();
-      const clips = [1, 2, 3].map(clipPath);
+      const clips = [1, 2, 3, 4].map(clipPath);
       for (const c of clips) {
         if (!(await fs.stat(c).catch(() => null))) {
           throw new Error(`Missing clip ${c}. Run the record steps first.`);
@@ -577,20 +557,18 @@ function printPlan(selected) {
 }
 
 async function main() {
+  const names = steps.map((s) => s.name);
+  ({ flags, cfg } = parseOptions(process.argv.slice(2), defaults, names));
+  debugDir = flags.debug ? path.join(cfg.tmpDir, 'debug') : undefined;
   if (flags.help) {
     console.log(
       'node record-demo.mjs [--login] [--dry-run] [--step NAME] [--from-step NAME] [--keep] [--cleanup] [--debug] [--repo O/R] [--state FILE] [--out DIR] [--crop x,y,w,h] [--media-selftest URL]\nSteps: ' +
-        steps.map((s) => s.name).join(', '),
+        names.join(', '),
     );
     return;
   }
   if (flags.login) return login(cfg);
   if (flags['media-selftest']) return mediaSelftest(flags['media-selftest']);
-  const names = steps.map((s) => s.name);
-  for (const n of [flags.step, flags['from-step']].filter(Boolean)) {
-    if (!names.includes(n))
-      throw new Error(`Unknown step "${n}". Steps: ${names.join(', ')}`);
-  }
   let selected = steps;
   if (flags.step) selected = steps.filter((s) => s.name === flags.step);
   else if (flags['from-step'])
@@ -653,7 +631,10 @@ async function main() {
 
 main()
   .catch((error) => {
-    console.error(`\n${error.message}`);
-    process.exitCode = 1;
+    // Mistakes in the command line get one line and exit code 2; everything else exits with 1.
+    console.error(
+      error instanceof UsageError ? error.message : `\n${error.message}`,
+    );
+    process.exitCode = error instanceof UsageError ? 2 : 1;
   })
   .finally(() => browser?.close());

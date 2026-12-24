@@ -147,16 +147,75 @@ export async function openPr(cfg, { base, branch }) {
 const comments = (cfg, n) =>
   api('GET', `repos/${cfg.repo}/issues/${n}/comments?per_page=100`);
 
-/** The bot's report comment, once its body contains `text`. */
+/** The newest comment of the bot (by login) whose body contains `text`, or undefined. One read, no waiting. */
+export async function findBotComment(cfg, n, text) {
+  return (await comments(cfg, n)).findLast(
+    (c) => c.user?.login === cfg.botLogin && c.body.includes(text),
+  );
+}
+
+/** The bot's comment, once its body contains `text`. The API is the source of truth for what the comment says. */
 export function waitForBotComment(cfg, n, text, timeoutMs) {
   return poll(
     `the ${cfg.botLogin} comment containing "${text}" on PR #${n}`,
-    async () =>
-      (await comments(cfg, n)).find(
-        (c) => c.user.login === cfg.botLogin && c.body.includes(text),
-      ),
+    () => findBotComment(cfg, n, text),
     { timeoutMs },
   );
+}
+
+/** Every check run the App made for `sha` (matched by app slug). */
+export async function listAppCheckRuns(cfg, sha) {
+  const { check_runs: runs } = await api(
+    'GET',
+    `repos/${cfg.repo}/commits/${sha}/check-runs?per_page=100`,
+  );
+  return runs.filter((r) => r.app?.slug === cfg.botAppSlug);
+}
+
+/**
+ * The App's check run named `cfg.checkName` among `runs`. Returns `null` when there is none and throws when
+ * more than one matches (the page to open would be ambiguous).
+ */
+export function pickCheckRun(cfg, runs, sha) {
+  const matches = runs.filter((r) => r.name === cfg.checkName);
+  if (matches.length > 1) {
+    throw new Error(
+      `${matches.length} check runs named "${cfg.checkName}" from the ${cfg.botAppSlug} app on ${sha.slice(0, 7)} (ids ${matches.map((r) => r.id).join(', ')}); not guessing which to open.`,
+    );
+  }
+  return matches[0] ?? null;
+}
+
+/** Waits for the check run to exist (read through the API, no browser) and returns it with its page URL. */
+export async function waitForCheckRun(cfg, sha, timeoutMs) {
+  let seen = [];
+  const found = await poll(
+    `the "${cfg.checkName}" check run of the ${cfg.botAppSlug} app on ${sha.slice(0, 7)}`,
+    async () => {
+      const runs = await listAppCheckRuns(cfg, sha);
+      seen = runs.map((r) => r.name);
+      return pickCheckRun(cfg, runs, sha);
+    },
+    { timeoutMs },
+  ).catch((error) => {
+    throw new Error(
+      `${error.message} Check runs of the app seen: ${seen.join(', ') || 'none'}.`,
+      { cause: error },
+    );
+  });
+  return { id: found.id, pageUrl: checkRunPageUrl(cfg, found) };
+}
+
+/** The page of a check run. Refuses a URL that is not on github.com for this repo and check run id. */
+export function checkRunPageUrl(cfg, checkRun) {
+  const url = checkRun.html_url ?? '';
+  const expected = `https://github.com/${cfg.repo}/runs/${checkRun.id}`;
+  if (url !== expected) {
+    throw new Error(
+      `The check run ${checkRun.id} has the page URL "${url}", not "${expected}"; not opening it.`,
+    );
+  }
+  return url;
 }
 
 /** A comment from anyone but the bot whose trimmed body equals `body`. */

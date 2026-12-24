@@ -4,17 +4,22 @@ Records the Pixsame GitHub App review flow on a throwaway repo and produces a sh
 
 ## What was tested
 
-Run for real, against `pixsame/github-app-e2e-test`:
+Run for real, against `pixsame/github-app-e2e-test` (read-only calls, plus one throwaway PR that was closed and its branch deleted afterwards):
 
-- the `create-pr`, `wait-report` and `cleanup` steps through the CLI, and the polling helpers (bot comment, reactions, commit, workflow runs, "4 passed") through a helper script that posted `/pixsame approve` with `gh`. That one comment approved both images in one commit, and the App answered with 👀 then 🚀 and a "4 passed" report. PR #3 was then closed and its branch deleted;
-- recording a video of a local page, joining it, cropping it, and writing the GIF and `.mp4`;
-- on a local page only: the screenshot crop, the light-theme attribute, the header hiding, the email check, the debug dump of a failed step, and the clean-up guards.
+- the `create-pr`, `wait-report` and `cleanup` steps through the CLI. `wait-report` now also looks up the App's check run through the API: it found `pixsame: hero_#0` (app slug `pixsame`) with the page URL `https://github.com/<repo>/runs/<id>`, and the bot comment with its REST id. A missing name, a wrong app slug and the "4 passed" text that was not there yet all failed with a clear message;
+- the polling helpers (bot comment, reactions, commit, workflow runs, "4 passed"), earlier, through a helper script that posted `/pixsame approve` with `gh`. That comment approved both images in one commit, and the App answered with 👀 then 🚀 and a "4 passed" report;
+- recording a video of a local page, joining it, cropping it, and writing the GIF and `.mp4` (`--media-selftest`);
+- the recording flow on local test pages: a take that fails twice and is recorded a third time leaves no failed frame in the clip (checked frame by frame with ffmpeg) and no video file behind; a take that already clicked is not retried; the Approve button lookup accepts one button in `main`, ignores a button in the header and "Approve all", and fails on none or two;
+- the locators on public github.com pages, without signing in: the bot comment lookup (`#issuecomment-<id>` plus the `/apps/<slug>` author link) on a pull request with a `github-actions` bot comment, and the check run page checks (URL, `main` landmark, title) on a public check run page;
+- the `--crop` and other option checks, `--dry-run` and `--help`.
 
-Not run:
+Not run against real GitHub:
 
-- every step of kind `browser` (`record-review`, `record-comment`, `record-passed`) and `--login`, because they need a signed-in GitHub session. The locators use roles and visible text, but GitHub's markup was not checked. The crop box and `anchorOffsetY` are guesses. Expect to adjust them on the first real run (see Troubleshooting);
+- every step of kind `browser` (`record-review`, `record-comment`, `record-passed`) and `--login`, because they need a signed-in session. So nobody has seen the Approve button on the check run page of the test repo, the title and the reaction buttons on those pages, the comment box, or the crop box and `anchorOffsetY` (guesses);
 - the `prepare` step's session check and permission lookup;
 - the script's own sequence of two approvals (button first, then the comment, with a commit and a CI run after each), and the clean-up after a failed step or Ctrl-C.
+
+What is a guess in the new locators: that the check run page `https://github.com/<repo>/runs/<id>` of the App's check runs shows the Approve action as a button inside `main` and shows the title as "<app name> / <check name>" (the second one was seen on a public check run of another App, not on ours); that reaction buttons have "rocket" in their accessible name; that the comment markup of the repo's page is the same as on the public pull request that was checked. All selector pieces are in `config.mjs` under `selectors`.
 
 ## Prerequisites
 
@@ -64,19 +69,43 @@ Steps, in order: `prepare`, `create-pr`, `wait-report`, `record-review`, `wait-a
 | `--debug`              | when a step fails, save a screenshot and the accessible tree to `tmp/record-demo/debug/`      |
 | `--repo OWNER/NAME`    | another throwaway repo. The name must contain `e2e`, `test`, `demo`, `sandbox` or `throwaway` |
 | `--state FILE`         | session file (outside the repo)                                                               |
-| `--crop x,y,w,h`       | crop box in CSS pixels, for the GIF and every screenshot                                      |
+| `--crop x,y,w,h`       | crop box in CSS pixels, for the GIF and every screenshot (four numbers, inside 1280 x 800)    |
 | `--out DIR`            | output folder (default `docs/demo`)                                                           |
 | `--media-selftest URL` | record a scroll of any page and write a GIF, `.mp4` and PNG to `tmp/record-demo/`, no GitHub  |
 
 Settings (viewport 1280 x 800, device scale factor 2, light theme, crop box, GIF width, fps and colours, timeouts, texts to wait for) are in `config.mjs`.
 
-Every mode except `--dry-run`, `--login` and `--media-selftest` first checks the repo name, the session file location and prints the accounts. `run.json` is checked against the repo and the branch name format before it is used. On a failure or Ctrl-C the script closes the PR and deletes the branch, unless you pass `--keep` or `--step`. Re-running `record-review` or `record-comment` on a PR that already has the approve commit or the comment is refused. It only writes to branches named `demo-recording/...` and refuses to close a merged PR or one from another branch. It never touches the default branch, never merges, and never changes settings, secrets or workflows. Steps that click or submit (`click-approve`, `type-comment`) are tried once; the others retry three times.
+Every mode except `--dry-run`, `--login` and `--media-selftest` first checks the repo name, the session file location and prints the accounts. `run.json` is checked against the repo and the branch name format before it is used. On a failure or Ctrl-C the script closes the PR and deletes the branch, unless you pass `--keep` or `--step`. Re-running `record-review` or `record-comment` on a PR that already has the approve commit or the comment is refused. It only writes to branches named `demo-recording/...` and refuses to close a merged PR or one from another branch. It never touches the default branch, never merges, and never changes settings, secrets or workflows.
+
+Options are checked before anything is contacted or written. A mistake (a bad `--crop`, an unknown step or option, `--step` with `--from-step`, an empty value, a `--repo` that is not OWNER/NAME) prints one line and exits with code 2, with no stack trace. Other failures print their message and exit with code 1.
+
+## How the recording is made
+
+The video shows a clean take of each part, and no waiting. The script separates the two:
+
+- **Waiting and looking things up use the API.** The bot comment, the check run, the approve commits, the CI runs, the new comment and its reactions are all read with `gh api`. The check run is found by name (`pixsame: hero_#0`) and app slug (`pixsame`) among the check runs of the PR's head commit; its page URL comes from `html_url` and must be `https://github.com/<repo>/runs/<id>`. The bot comment is found by its login and text; its REST id is the id of its container on the page.
+- **A take is one recording context.** Each part the viewer should see is a "take" in a fresh browser context with video on. If a take fails before it changed anything on the repo (a page that loads slowly, a missing element), its video is deleted and the take is recorded again in a new context, up to three times (`takeAttempts` in `config.mjs`). So a retry never appears in the clip. The take that clicks Approve or submits the comment marks that point; after it, a failure is not retried (it would repeat the action), the script stops and cleans up.
+- **The reaction wait is cut out.** The `/pixsame approve` comment gets 👀 after about 5 s and 🚀 after about 20 s. Take 2 ends when the page shows the posted comment. The script then waits for the 🚀 through the API, with no browser recording. Take 3 loads the page again, with the reaction already there. In the GIF the viewer sees the comment typed and posted, then a cut to the same comment with the rocket on it.
+
+Takes, in order:
+
+1. `review`: the bot comment with the failed screenshots (screenshot 1), the check run page (screenshot 2), a click on Approve.
+2. `comment-typed`: the Commits tab with the approve commit, the PR page, `/pixsame approve` typed and posted.
+3. `reactions`: the PR page loaded again, the comment with its reactions (screenshot 3).
+4. `passed`: the PR page loaded again, the bot comment that says "4 passed" (screenshot 4).
+
+Page checks scope to what the API found:
+
+- **Approve button.** The script opens the check run page directly, checks the URL (`/runs/<id>`) and the title "<app> / <check name>" in the `main` landmark, and clicks Approve only inside `main`. It fails, with the debug files when `--debug` is set, when there is no such button or more than one.
+- **Bot comment text.** "need a look" and "4 passed" are looked up inside the comment container `#issuecomment-<id>` and only when that container has an author link to `/apps/pixsame`. On the public pull requests that were checked, a bot comment is `a.author` with `href="/apps/<slug>"` inside a `div` with `id="issuecomment-<REST id>"`; the same id is in the comment's `html_url` fragment.
+
+The check run page replaces the PR's Checks tab that earlier versions used. It is a different page: it shows the check run alone, with the Approve button if GitHub renders the App's action there. Nobody has seen that on the test repo yet.
 
 ## What it produces
 
 In `docs/demo/` (commit these after you have checked them):
 
-- `demo.gif` and `demo.mp4`: three clips joined (report and approve button, commit and comment with reactions, "4 passed"). The waits for CI and for the approve commit are not recorded. The wait for the 🚀 reaction (about 20 s in the API test) is part of clip 2, and a retried sub-step is recorded each time it runs, so trim the GIF if that shows. The GIF is 960 px wide at 10 fps with 128 colours and is lowered step by step (fps, colours, width) until it is under 3 MB. The `.mp4` is H.264 without audio.
+- `demo.gif` and `demo.mp4`: the four takes joined. Nothing is waited for on screen. The GIF is 960 px wide at 10 fps with 128 colours and is lowered step by step (fps, colours, width) until it is under 3 MB. The `.mp4` is H.264 without audio.
 - `screenshot-1-report.png`, `screenshot-2-checks.png`, `screenshot-3-comment.png`, `screenshot-4-passed.png`: the same crop box, 2304 x 1400 pixels with the defaults. The build fails if their sizes differ or the width is under 1200.
 - `captions.md`: the captions for the listing.
 
@@ -105,8 +134,10 @@ Do this before committing anything from `docs/demo/`:
 - **`ffmpeg was not found`**: install it and make sure it is on `PATH`.
 - **`session ... is signed out`**: run `--login` again.
 - **The crop box misses the content, or a screenshot shows the sticky header**: GitHub's layout was not measured. Run with `--keep --debug`, look at `tmp/record-demo/video/` or a screenshot, then change `crop`, `anchorOffsetY` and `hideSelectors` in `config.mjs` (or pass `--crop`) and rerun the step.
-- **The wrong check or button was picked**: the check is found by visible text and the first match is used; the Approve button is not scoped to the check's pane. Run with `--debug` and tighten the locator.
-- **A step cannot find a button or text**: use `--debug`; the accessible tree shows the real names. Adjust the locator in `record-demo.mjs` and rerun with `--from-step`.
+- **"No check run named ..." or "check runs named ..." in `wait-report`**: the error lists the names of the App's check runs on the commit. Change `checkName` in `config.mjs` to one of them. The name depends on which screenshots fail.
+- **"Approve" button not found, or found twice**: the error names the page. Run with `--debug`; the accessible tree shows the real names. Adjust `approveButtonName` or `selectors` in `config.mjs`.
+- **The comment is not on the page, or has no author link**: the markup differs from the pull requests it was checked on. Adjust `selectors.commentContainer` and `selectors.commentAuthorLink` in `config.mjs`.
+- **A step cannot find another button or text** (comment box, reaction button): use `--debug` and adjust the locator in `record-demo.mjs`, then rerun with `--from-step`.
 - **Timed out waiting for the bot comment**: the error lists the workflow runs of the branch. Check that the App is installed on the repo and the workflow ran.
 - **Approve did nothing**: the browser account needs write access. `prepare` prints its permission on the repo.
 - **GIF over 3 MB**: shorten the holds, lower `gif.width` or `gif.fps` in `config.mjs`, or lower `gif.colors`.
