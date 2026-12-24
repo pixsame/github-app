@@ -333,7 +333,9 @@ describe('issue_comment.created', () => {
         .reply(200, pull())
         .get('/repos/o/r/issues/7/comments')
         .query(true)
-        .times(2)
+        // a run with nothing open reads the comments one more time
+        .times(3)
+        .optionally()
         .reply(200, [appComment(2, `${marker}\nold`)]);
       mockWorkflowRun(scope);
       mockArtifact(scope);
@@ -365,6 +367,39 @@ describe('issue_comment.created', () => {
       await receive(issueCommentPayload(body), zip);
       return { reactions, replies, scope };
     };
+
+    const created = () =>
+      failingArtifactZip(
+        manifest([
+          entry({ name: 'new_#0', status: 'created' }),
+          entry({ status: 'passed' }),
+        ]),
+      );
+
+    it('says why nothing was approved when the run has nothing to approve', async () => {
+      const { reactions, replies, scope } = await run(
+        '/approve-visuals',
+        created(),
+      );
+      expect(scope.isDone()).toBe(true);
+      expect(reactions).toEqual(['eyes', 'confused']);
+      expect(replies).toHaveLength(1);
+      expect(replies[0]).toContain(
+        '@alice nothing was committed: there is nothing to approve in this run, because no screenshot failed or is missing a baseline (1 created, 1 passed).',
+      );
+    });
+
+    it('explains a named screenshot that has nothing to approve', async () => {
+      const { replies, scope } = await run(
+        '/approve-visuals `new_#0`',
+        created(),
+      );
+      expect(scope.isDone()).toBe(true);
+      expect(replies[0]).toContain('@alice nothing was committed.');
+      expect(replies[0]).toContain(
+        'the run created this baseline instead of comparing it, so there is nothing to approve',
+      );
+    });
 
     it('tells the user that an unknown name matches no screenshot', async () => {
       const { reactions, replies, scope } = await run(
