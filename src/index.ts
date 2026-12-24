@@ -4,9 +4,11 @@ import { assertSafeEnv } from './env-guard.js';
 import { readEnv, type Env } from './env.js';
 import { handleCheckRun } from './handlers/check-run.js';
 import { handleIssueComment } from './handlers/issue-comment.js';
+import { handleMarketplacePurchase } from './handlers/marketplace-purchase.js';
 import { handleWorkflowRun } from './handlers/workflow-run.js';
 import { createHealthHandler, createImageHandler } from './images.js';
 import { resolveImage } from './run.js';
+import { createSetupHandler } from './setup.js';
 
 export type AppDeps = {
   env: Env;
@@ -27,6 +29,7 @@ export const createApp =
     app.on('issue_comment.created', (context) =>
       handleIssueComment(context, env, deps),
     );
+    app.on('marketplace_purchase', handleMarketplacePurchase);
 
     options.addHandler?.(
       createHealthHandler({ deployedCommit: env.deployedCommit }),
@@ -41,6 +44,20 @@ export const createApp =
         },
         resolve: async (ref) =>
           resolveImage(await app.auth(ref.i), ref, env, deps),
+      }),
+    );
+    options.addHandler?.(
+      createSetupHandler({
+        clientId: env.githubClientId,
+        clientSecret: env.githubClientSecret,
+        publicUrl: env.publicUrl,
+        docsUrl: env.setupDocsUrl,
+        log: (level, fields, message) => app.log[level](fields, message),
+        rateLimit: {
+          perMinute: env.imageRateLimitPerMinute,
+          burst: env.imageRateLimitBurst,
+          trustProxyHeader: env.trustProxyHeader,
+        },
       }),
     );
   };

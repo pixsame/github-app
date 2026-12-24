@@ -11,6 +11,9 @@ default_events:
   - issue_comment
   - pull_request
 
+# `marketplace_purchase` is not an app event and is not listed here: GitHub Marketplace sends it
+# from the listing's own webhook (Marketplace listing -> "Webhook"), see "GitHub Marketplace" in the README.
+
 default_permissions:
   # list and download workflow artifacts
   actions: read

@@ -119,3 +119,24 @@ describe('decodePrivateKey', () => {
     expect(decodePrivateKey('')).toBeUndefined();
   });
 });
+
+describe('readEnv /setup settings', () => {
+  it('is off by default and trims the credentials', () => {
+    expect(readEnv({})).toMatchObject({
+      githubClientId: undefined,
+      githubClientSecret: undefined,
+      setupDocsUrl: 'https://pixsame.com/docs/integrations/github-app/',
+    });
+    expect(
+      readEnv({
+        GITHUB_CLIENT_ID: ' Iv1.abc ',
+        GITHUB_CLIENT_SECRET: ' s ',
+        SETUP_DOCS_URL: 'https://x.test/d',
+      }),
+    ).toMatchObject({
+      githubClientId: 'Iv1.abc',
+      githubClientSecret: 's',
+      setupDocsUrl: 'https://x.test/d',
+    });
+  });
+});

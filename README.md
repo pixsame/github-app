@@ -92,26 +92,28 @@ If your screenshots contain sensitive data, set `images: false` for a text-only 
 
 ### Environment
 
-| variable                      | meaning                                                                                                                                                                                      |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_ID`, `PRIVATE_KEY`       | GitHub App credentials (`PRIVATE_KEY` as PEM or base64 of the PEM)                                                                                                                           |
-| `WEBHOOK_SECRET`              | webhook secret configured on the app                                                                                                                                                         |
-| `IMAGE_URL_SECRET`            | signs image links, e.g. `openssl rand -hex 32`                                                                                                                                               |
-| `PUBLIC_URL`                  | public origin of this server, used in image links                                                                                                                                            |
-| `PORT`, `HOST`                | listen address, default `3100` / `0.0.0.0`                                                                                                                                                   |
-| `CACHE_DIR`                   | where extracted artifacts live; put it on a volume (the image uses `/data/cache`)                                                                                                            |
-| `CACHE_TTL_HOURS`             | how long an artifact stays on disk, default 24; it may be shorter than `IMAGE_URL_TTL_HOURS` (a link outliving the cached copy re-downloads the artifact)                                    |
-| `CACHE_MAX_BYTES`             | cap for everything in the cache directory, default 1 GiB (1073741824; oldest artifacts are deleted first)                                                                                    |
-| `IMAGE_URL_TTL_HOURS`         | upper bound for image link lifetime, default 336                                                                                                                                             |
-| `MAX_ARTIFACT_BYTES`          | largest artifact zip, and the most kept from it and from all artifacts of one run, default 256 MiB; never above half of `CACHE_MAX_BYTES`; a bigger one is skipped with a note in the report |
-| `MAX_FILE_BYTES`              | largest file extracted from an artifact, default 16 MiB; a bigger one is dropped                                                                                                             |
-| `IMAGE_RATE_LIMIT_PER_MINUTE` | image requests per client and minute, default 120, `0` disables; over it: `429` with `Retry-After`                                                                                           |
-| `IMAGE_RATE_LIMIT_BURST`      | image requests a client may make at once, default 30                                                                                                                                         |
-| `TRUST_PROXY_HEADER`          | header holding the client address behind a proxy, e.g. `x-forwarded-for` or `cf-connecting-ip` (last hop is used); empty (default): the socket address, forwarded headers are never trusted  |
-| `MAX_CONCURRENT_DOWNLOADS`    | artifact downloads and extractions at the same time, default 1; others wait (cache hits are not affected)                                                                                    |
-| `MAX_DOWNLOAD_QUEUE`          | image requests allowed to wait for a download slot, default 50; beyond it: `503` with `Retry-After`                                                                                          |
-| `WEBHOOK_PROXY_URL`           | a [smee.io](https://smee.io) channel for local development                                                                                                                                   |
-| `LOG_LEVEL`, `LOG_FORMAT`     | Probot logging, `info` / `json` in production                                                                                                                                                |
+| variable                                   | meaning                                                                                                                                                                                      |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_ID`, `PRIVATE_KEY`                    | GitHub App credentials (`PRIVATE_KEY` as PEM or base64 of the PEM)                                                                                                                           |
+| `WEBHOOK_SECRET`                           | webhook secret configured on the app                                                                                                                                                         |
+| `IMAGE_URL_SECRET`                         | signs image links, e.g. `openssl rand -hex 32`                                                                                                                                               |
+| `PUBLIC_URL`                               | public origin of this server, used in image links                                                                                                                                            |
+| `PORT`, `HOST`                             | listen address, default `3100` / `0.0.0.0`                                                                                                                                                   |
+| `CACHE_DIR`                                | where extracted artifacts live; put it on a volume (the image uses `/data/cache`)                                                                                                            |
+| `CACHE_TTL_HOURS`                          | how long an artifact stays on disk, default 24; it may be shorter than `IMAGE_URL_TTL_HOURS` (a link outliving the cached copy re-downloads the artifact)                                    |
+| `CACHE_MAX_BYTES`                          | cap for everything in the cache directory, default 1 GiB (1073741824; oldest artifacts are deleted first)                                                                                    |
+| `IMAGE_URL_TTL_HOURS`                      | upper bound for image link lifetime, default 336                                                                                                                                             |
+| `MAX_ARTIFACT_BYTES`                       | largest artifact zip, and the most kept from it and from all artifacts of one run, default 256 MiB; never above half of `CACHE_MAX_BYTES`; a bigger one is skipped with a note in the report |
+| `MAX_FILE_BYTES`                           | largest file extracted from an artifact, default 16 MiB; a bigger one is dropped                                                                                                             |
+| `IMAGE_RATE_LIMIT_PER_MINUTE`              | image requests per client and minute, default 120, `0` disables; over it: `429` with `Retry-After`                                                                                           |
+| `IMAGE_RATE_LIMIT_BURST`                   | image requests a client may make at once, default 30                                                                                                                                         |
+| `TRUST_PROXY_HEADER`                       | header holding the client address behind a proxy, e.g. `x-forwarded-for` or `cf-connecting-ip` (last hop is used); empty (default): the socket address, forwarded headers are never trusted  |
+| `MAX_CONCURRENT_DOWNLOADS`                 | artifact downloads and extractions at the same time, default 1; others wait (cache hits are not affected)                                                                                    |
+| `MAX_DOWNLOAD_QUEUE`                       | image requests allowed to wait for a download slot, default 50; beyond it: `503` with `Retry-After`                                                                                          |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | optional; the app's OAuth client id and a generated client secret. Both set turns on `GET /setup`, otherwise it answers 404. The secret is never logged                                      |
+| `SETUP_DOCS_URL`                           | page the `/setup` result links to, default `https://pixsame.com/docs/integrations/github-app/`                                                                                               |
+| `WEBHOOK_PROXY_URL`                        | a [smee.io](https://smee.io) channel for local development                                                                                                                                   |
+| `LOG_LEVEL`, `LOG_FORMAT`                  | Probot logging, `info` / `json` in production                                                                                                                                                |
 
 #### Running on a small host
 
@@ -133,6 +135,20 @@ services:
 ### Register the app
 
 Create the app by hand (GitHub → Settings → Developer settings → GitHub Apps → New GitHub App) with the permissions and events from [`app.yml`](./app.yml) and the webhook URL `https://<APP_HOST>/api/github/webhooks`, generate a private key and a webhook secret, and put `APP_ID`, `PRIVATE_KEY` and `WEBHOOK_SECRET` into the environment. The server does not offer Probot's `/probot` registration page: it builds its own `Server` and refuses to start without those three (`appId option is required`).
+
+### GitHub Marketplace and the Setup URL
+
+Optional. Needed only to list your own instance of the app on GitHub Marketplace (a free listing included).
+
+**Plan change events.** Every Marketplace app must receive the `marketplace_purchase` event (`purchased`, `changed`, `cancelled`, `pending_change`, `pending_change_cancelled`); a customer who takes the free plan triggers `purchased`. It is not a subscribable app event, so it is not in `app.yml`: GitHub sends it from the webhook configured on the Marketplace listing page ("Webhook" in the listing's settings), not from the app's own webhook settings. Give that webhook the payload URL `https://<APP_HOST>/api/github/webhooks`, content type `application/json` and the same secret as `WEBHOOK_SECRET`. The app logs one structured line per event (action, account, plan, effective date, sender) and stores nothing.
+
+**Setup URL.** GitHub's "Handling new purchases and free trials" says an app must identify the customer with the OAuth authorization flow. `GET /setup` does that:
+
+1. In the app's settings set **Setup URL** to `https://<APP_HOST>/setup` and tick **Redirect on update**.
+2. Set **Callback URL** to `https://<APP_HOST>/setup` as well. If you tick **Request user authorization (OAuth) during installation**, GitHub uses the Callback URL instead of the Setup URL (the settings page then does not accept a Setup URL); `/setup` handles both.
+3. On the same settings page copy the **Client ID**, click **Generate a new client secret**, and set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` (and `PUBLIC_URL`, which builds the redirect URI) on the server.
+
+The route sends the visitor to GitHub to authorize with a random `state` kept in a short-lived `HttpOnly` cookie, checks the `state` on the way back, and exchanges the `code` for a user token. The `installation_id` in the redirect is not trusted (anyone can forge it): the app accepts it only if it appears in the user's own `GET /user/installations`, otherwise it answers 403. It then reads `GET /user/marketplace_purchases` (an empty list is fine), shows the installing account and what to do next, and revokes the token (`DELETE /applications/{client_id}/token`). Nothing is stored. The page is served with `Content-Security-Policy`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, and shares the image link rate limit settings.
 
 ### Local development
 
