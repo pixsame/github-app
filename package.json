@@ -10,7 +10,7 @@
     "url": "https://github.com/pixsame/github-app/issues"
   },
   "funding": "https://buymeacoffee.com/frsource",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "author": "Jakub Freisler <jakub.freisler@frsource.org>",

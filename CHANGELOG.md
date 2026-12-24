@@ -1,3 +1,10 @@
+# [0.4.0](https://github.com/pixsame/github-app/compare/v0.3.1...v0.4.0) (2026-12-24)
+
+
+### Features
+
+* give the setup page the pixsame look and a link to add the workflow ([#23](https://github.com/pixsame/github-app/issues/23)) ([60f9825](https://github.com/pixsame/github-app/commit/60f982573d44319ff70cd1bd4410766c43d98f26))
+
 ## [0.3.1](https://github.com/pixsame/github-app/compare/v0.3.0...v0.3.1) (2026-12-24)
 
 
