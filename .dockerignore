@@ -8,3 +8,6 @@ coverage
 src/**/*.test.ts
 src/__fixtures__
 .env*
+
+scripts
+docs

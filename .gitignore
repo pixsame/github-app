@@ -5,3 +5,8 @@ coverage
 .env
 .eslintcache
 *.tsbuildinfo
+# demo recording tooling (scripts/record-demo): raw video, run state, debug files, and any saved GitHub session
+/tmp/
+github-state.json
+*storage-state*.json
+.pixsame-demo/

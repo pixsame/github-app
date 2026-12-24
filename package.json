@@ -32,6 +32,7 @@
     "test": "pnpm vitest",
     "test:ci": "pnpm vitest run --coverage",
     "coverage": "pnpm vitest --coverage",
+    "demo:record": "node scripts/record-demo/record-demo.mjs",
     "release": "semantic-release",
     "release:ci": "pnpm release --yes",
     "release:test": "pnpm release --no-git-tag-version --no-push --skip-npm",
