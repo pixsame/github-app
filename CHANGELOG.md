@@ -1,3 +1,10 @@
+## [0.3.1](https://github.com/pixsame/github-app/compare/v0.3.0...v0.3.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* make the setup page say the config file is optional ([#22](https://github.com/pixsame/github-app/issues/22)) ([fdb6534](https://github.com/pixsame/github-app/commit/fdb65349336bec08d55b598465dcdfd73d24171f))
+
 # [0.3.0](https://github.com/pixsame/github-app/compare/v0.2.3...v0.3.0) (2026-12-24)
 
 
