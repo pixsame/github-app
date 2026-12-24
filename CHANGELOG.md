@@ -1,3 +1,10 @@
+# [0.5.0](https://github.com/pixsame/github-app/compare/v0.4.0...v0.5.0) (2026-12-24)
+
+
+### Features
+
+* add a script that records the review flow as a gif and takes the listing screenshots ([#24](https://github.com/pixsame/github-app/issues/24)) ([f4320e0](https://github.com/pixsame/github-app/commit/f4320e0eb4a57be5a916459d694088721b867197))
+
 # [0.4.0](https://github.com/pixsame/github-app/compare/v0.3.1...v0.4.0) (2026-12-24)
 
 
