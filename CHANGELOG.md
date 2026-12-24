@@ -1,3 +1,15 @@
+# [0.6.0](https://github.com/pixsame/github-app/compare/v0.5.0...v0.6.0) (2026-12-24)
+
+
+### Bug Fixes
+
+* say why an approval committed nothing ([#26](https://github.com/pixsame/github-app/issues/26)) ([7310c48](https://github.com/pixsame/github-app/commit/7310c4874dacfdef8b17e3cfb4977b9317dab72c))
+
+
+### Features
+
+* add a Vitest link next to Playwright and Cypress on the setup page ([#25](https://github.com/pixsame/github-app/issues/25)) ([8132c78](https://github.com/pixsame/github-app/commit/8132c7850f5d066d9bdeb8e9480d1c246cb6cac7)), closes [pixsame/pixsame#508](https://github.com/pixsame/pixsame/issues/508)
+
 # [0.5.0](https://github.com/pixsame/github-app/compare/v0.4.0...v0.5.0) (2026-12-24)
 
 
