@@ -107,14 +107,17 @@ export const upsertCheck = async (
     ...(input.detailsUrl && { details_url: input.detailsUrl }),
   };
   if (mine) {
-    await octokit.rest.checks.update({ ...shared, check_run_id: mine.id });
-    return mine.id;
+    await octokit.rest.checks.update({
+      ...shared,
+      check_run_id: Number(mine.id),
+    });
+    return Number(mine.id);
   }
   const { data } = await octokit.rest.checks.create({
     ...shared,
     head_sha: input.headSha,
   });
-  return data.id;
+  return Number(data.id);
 };
 
 /** Every check run this app created for a ref (summary + per-image ones), by `external_id`. */

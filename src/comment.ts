@@ -37,7 +37,7 @@ export const upsertComment = async (
     issue_number: prNumber,
     body,
   });
-  return { id: data.id, created: true };
+  return { id: Number(data.id), created: true };
 };
 
 /**
@@ -76,7 +76,7 @@ export const findComment = async (
       isOwnAppComment(c.user, c.performed_via_github_app, appId) &&
       c.body?.includes(marker),
   );
-  return mine ? { id: mine.id, body: mine.body ?? '' } : null;
+  return mine ? { id: Number(mine.id), body: mine.body ?? '' } : null;
 };
 
 export type Reaction = 'eyes' | 'rocket' | 'confused' | '-1' | '+1';
