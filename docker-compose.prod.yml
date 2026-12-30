@@ -4,6 +4,14 @@ services:
   app:
     container_name: pixsame-github-app-${ENV_SUFFIX}
     restart: always
+    # logs are rotated by size, so old lines are overwritten. The privacy policy says we aim to keep
+    # them no longer than 14 days; size rotation alone does not guarantee that at very low traffic,
+    # so check `docker logs --since 336h` on the host now and then
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
     # the host has 1 GB of RAM shared with nginx-proxy and other apps: a hard cap, and no swap
     # (the container is killed and restarted instead of thrashing the host). 384 MiB leaves room
     # over the measured ~125 MiB peak RSS; keep deploy.yml's "verify the memory limits" step in sync.
