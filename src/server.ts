@@ -19,6 +19,17 @@ const server = new Server({
   port: env.port,
   host: env.host,
   webhookProxy: env.webhookProxyUrl,
+  // the request log keeps the method and the URL only: no client address, user agent or cookie,
+  // and no line at all for image links, whose signed token is in the path
+  loggingOptions: {
+    serializers: {
+      req: (req: { method?: string; url?: string }) => ({
+        method: req.method,
+        url: req.url,
+      }),
+    },
+    autoLogging: { ignore: (req) => req.url?.startsWith('/img/') ?? false },
+  },
 });
 
 // leftovers of a crash (partial downloads and extractions) go before the first request is served

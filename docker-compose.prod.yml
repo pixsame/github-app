@@ -5,8 +5,8 @@ services:
     container_name: pixsame-github-app-${ENV_SUFFIX}
     restart: always
     # logs are rotated by size, so old lines are overwritten. The privacy policy says we aim to keep
-    # them no longer than 14 days; size rotation alone does not guarantee that at very low traffic,
-    # so check `docker logs --since 336h` on the host now and then
+    # them no longer than 14 days; size rotation alone does not guarantee that at very low traffic.
+    # The age limit comes from deploy/logrotate-docker-14d, installed once on the host (see the file)
     logging:
       driver: json-file
       options:
