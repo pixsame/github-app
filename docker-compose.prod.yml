@@ -6,7 +6,7 @@ services:
     restart: always
     # logs are rotated by size, so old lines are overwritten. The privacy policy says we aim to keep
     # them no longer than 14 days; size rotation alone does not guarantee that at very low traffic.
-    # The age limit comes from deploy/logrotate-docker-14d, installed once on the host (see the file)
+    # The age limit comes from the log-age-limit service in the nginx-proxy repo (FRSOURCE/nginx-proxy).
     logging:
       driver: json-file
       options:
