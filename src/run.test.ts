@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import nock from 'nock';
 import { ProbotOctokit } from 'probot';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CONFIG } from './config.js';
 import { isBusyError, verifyImageToken } from './images.js';
 import {
@@ -386,19 +386,40 @@ describe('download cap', () => {
     });
     const misses = cacheMisses(3);
     const [a, b, c] = misses.ids as [number, number, number];
+    // the first download holds the only slot until the test lets it go, so the outcome does not
+    // depend on how long the other calls need (file system timing) to reach the gate
+    let holding = false;
+    let letGo = () => {};
+    const held = new Promise<void>((resolve) => (letGo = resolve));
     const first = ensureArtifact(octokit, loc, { id: a }, env, {
-      fetchImpl: misses.fetchImpl,
+      fetchImpl: async (...args) => {
+        holding = true;
+        await held;
+        return misses.fetchImpl(...args);
+      },
     });
-    const second = ensureArtifact(octokit, loc, { id: b }, env, {
-      fetchImpl: misses.fetchImpl,
-      rejectWhenBusy: true,
-    });
-    const third = ensureArtifact(octokit, loc, { id: c }, env, {
-      fetchImpl: misses.fetchImpl,
-      rejectWhenBusy: true,
-    });
-    const error = await third.catch((e: unknown) => e);
+    await vi.waitFor(() => expect(holding).toBe(true));
+    const settle = (call: Promise<unknown>) =>
+      call.then(
+        () => null,
+        (e: unknown) => e,
+      );
+    const second = settle(
+      ensureArtifact(octokit, loc, { id: b }, env, {
+        fetchImpl: misses.fetchImpl,
+        rejectWhenBusy: true,
+      }),
+    );
+    const third = settle(
+      ensureArtifact(octokit, loc, { id: c }, env, {
+        fetchImpl: misses.fetchImpl,
+        rejectWhenBusy: true,
+      }),
+    );
+    // one of the two waits in the queue, the other is turned away, and only that one settles now
+    const error = await Promise.race([second, third]);
     expect(isBusyError(error)).toBe(true);
-    await Promise.all([first, second]);
+    letGo();
+    await Promise.all([first, second, third]);
   });
 });
